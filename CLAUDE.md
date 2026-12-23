@@ -25,6 +25,9 @@ that a new SquidBots version merges.
 - **Playerbots database**: owned by the module (`src/Db/PlayerbotsDatabase*`, `ModuleDBUpdater`); the CoA core has it
   built in. The statement list is the CoA core's: on an update, compare it with `PlayerbotsDatabase.{h,cpp}` there.
   A file that uses `PlayerbotsDatabase` includes `PlayerbotsDatabase.h`.
+- **`mod-playerbots.cmake`** links `mysql` to the modules target before the MSVC split; without it the Windows build fails
+  with `mysql.h` not found (Linux finds the headers anyway). To try the split without Windows, configure a scratch build
+  folder with the `MSVC AND` condition taken out.
 - **Script hooks** (`src/Script/Playerbots.cpp`): the CoA core has a `PlayerbotScript`; here they are FTA's player,
   server, session, map, global and world hooks.
 - **Bot login**: query holders run from `PlayerbotHolder::UpdatePendingLogins` (world thread). A bot session is a session

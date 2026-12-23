@@ -1,3 +1,9 @@
+# FTA: the module owns the playerbots database (src/Db), which needs MySQL's headers and library. The core only gives
+# them to its own database library. Set before the split below, which copies the links of the modules target.
+if (TARGET modules)
+  target_link_libraries(modules PRIVATE mysql)
+endif()
+
 # mod-playerbots in its own static library, under MSVC, on a core that puts every static module in modules.lib.
 #
 # A COFF static library cannot exceed 4 GB (LNK1248). With mod-playerbots and the CoA modules, modules.lib reaches
