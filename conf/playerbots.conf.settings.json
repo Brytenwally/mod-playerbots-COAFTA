@@ -1159,7 +1159,7 @@
    "title": "Auction house bot",
    "description": "SquidBots runs the auction house bot (seller and buyer); its settings are the AuctionHouseBot.* keys of mod_ahbot.conf. Set 0 if another auction house bot module is built in. Restart to change it.",
    "type": "int",
-   "default": 1,
+   "default": 0,
    "coa": true
   },
   {

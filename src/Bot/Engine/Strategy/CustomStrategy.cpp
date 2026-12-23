@@ -5,6 +5,7 @@
  */
 
 #include "CustomStrategy.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Playerbots.h"
 #include <regex>
 #include <stdexcept>

@@ -8,6 +8,7 @@
 #define COA_ECONOMY_DB_H
 
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "QueryResult.h"
 
 #include <initializer_list>

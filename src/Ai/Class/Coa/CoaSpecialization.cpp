@@ -51,7 +51,7 @@
 #include "AscensionCoATalentState.h"
 #include "AscensionSpellProgressionData.h"
 #include "AscensionCustomClassData.h"
-#include "AscensionLiveBaselineData.h"
+#include "AscensionStarterData.h"
 
 #include <algorithm>
 #include <cctype>
@@ -274,7 +274,6 @@ CoaArmorProficiency const* GetCoaArmorProficiency(uint8 playerClass)
         case CLASS_CHRONOMANCER:  return &Cloth;
         case CLASS_NECROMANCER:   return &Cloth;
         case CLASS_PYROMANCER:    return &Cloth;
-        case CLASS_HERO:          return &PlateShield;  // every armor type (playercreateinfo_spell_custom)
         default:                  return nullptr;
     }
 }
@@ -823,9 +822,6 @@ bool ClassCanPlay(uint8 classId, CoaRole role, bool hardContent = false)
 {
     if (IsRebornRealm())
         return WcrClassCanPlay(classId, role);
-    // A Wildcard Hero plays any role: a random one drafts a build of the role it is recruited for.
-    if (classId == CLASS_HERO && IsWildcardRealm())
-        return true;
     return IsAscensionCustomClassId(classId) && !SpecializationsByRole(classId, hardContent)[uint8(role)].empty();
 }
 

@@ -1711,6 +1711,11 @@ AiPlayerbot.AltLootMasterDistance = 30
 # Default: "32,72,77,97"
 AiPlayerbot.CrashingBotRaces = "32,72,77,97"
 
+# FTA: random bots use the server's added races (Goblin, Broken, Tuskarr, Worgen, Void Elf, Dark Iron Dwarf, High Elf,
+# Eredar) with the classes they may have. 0: base races only.
+# Default: 1
+CoACustomRaces.BotsEnable = 1
+
 # How random bots use a race, one line per race id, for a server that adds races (CoA Bots 3.1.4). Without a line,
 # a race keeps the module's own rules. Fields, all optional, separated by spaces:
 #   bots=1|0        1: random bots use the race even without CoACustomRaces.BotsEnable; 0: never. ExcludedBotRaces and
@@ -6086,14 +6091,14 @@ AiPlayerbot.EnableBroadcasts = 1
 # Id of the per-zone channel, as the client's ChatChannels.dbc numbers it. It is 1 (General)
 # on a stock client; Conquest of Azeroth numbers its "Zone - <place>" channel 3 and keeps 1 for
 # the realm-wide one, and a bot then speaks to a channel nobody reads.
-# Default: 1 on a stock client, 3 here: this branch targets Conquest of Azeroth.
-AiPlayerbot.ZoneChannelId = 3
+# Default: 1 (FTA keeps the stock channels), 3 on a Conquest of Azeroth client.
+AiPlayerbot.ZoneChannelId = 1
 
 # Name of the realm-wide channel bots talk in, exactly as the client shows it.
 # A realm that renames it - Conquest of Azeroth calls it "Ascension" - drops every
 # broadcast meant for that channel until this matches.
-# Default: World on a stock client, Ascension here: this branch targets Conquest of Azeroth.
-AiPlayerbot.BroadcastWorldChannelName = "Ascension"
+# Default: World (FTA), Ascension on a Conquest of Azeroth client.
+AiPlayerbot.BroadcastWorldChannelName = "World"
 
 # All broadcast chances should be in range 0-30000
 # Value of 0 will disable this particular broadcast
@@ -6231,8 +6236,9 @@ AiPlayerbot.SummonAtInnkeepersEnabled = 1
 # the AuctionHouseBot.* keys of mod_ahbot.conf (same file, same values as before).
 #    1 = SquidBot runs the auction house bot (default). Read at start-up only (restart to change it).
 #    0 = off. Set 0 if another auction house bot module is built into the core: only one may run.
-# Default: 1
-AiPlayerbot.CoaEconomy.AHBot.Enable = 1
+# FTA: off, the server already runs mod-auctionator. To use this one, set Auctionator.Enabled = 0 first.
+# Default: 0
+AiPlayerbot.CoaEconomy.AHBot.Enable = 0
 
 # Once, at the first start in 3.0: the old auction house module's stock goes. Every auction of its seller characters
 # (AuctionHouseBot.GUIDs and the characters of the AHBOT account) is removed, as ".ahbot empty" does: a bidder gets

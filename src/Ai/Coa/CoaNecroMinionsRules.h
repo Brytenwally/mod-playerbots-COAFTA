@@ -14,9 +14,10 @@
 // tested alone.
 namespace CoaNecroMinions
 {
-constexpr uint32_t LESSER_WARRIOR = 500970;   // level 1, 2 s, 32% of base mana, 1 Life Force
+// FTA: the spells whose CoA id FTA already used have a new id here (COA-classes-FTA, docs/spell-id-remap.tsv).
+constexpr uint32_t LESSER_WARRIOR = 692225;   // CoA 500970; level 1, 2 s, 32% of base mana, 1 Life Force
 constexpr uint32_t GREATER_WARRIOR = 504901;  // its level 14 rank, 38% of base mana, 1 Life Force
-constexpr uint32_t ABOMINATION = 500335;      // 3 s, 67% of base mana, 3 Life Force
+constexpr uint32_t ABOMINATION = 691784;      // CoA 500335; 3 s, 67% of base mana, 3 Life Force
 constexpr uint32_t LIFE_FORCE = 805011;       // the class holds Life Force: stacks = its maximum
 constexpr uint32_t FREE_LIFE_FORCE = 525004;  // stacks = what no minion takes; no aura when none is free
 
@@ -62,10 +63,10 @@ inline uint32_t LifeForceCost(uint32_t firstRankSpell, bool cheapBanshee = false
 {
     switch (firstRankSpell)
     {
-        case 500329: case 500335: case 500989: case 803139: return 3;
-        case 500331: return cheapBanshee ? 1 : 2;
+        case 691779: case 691784: case 692240: case 803139: return 3;
+        case 691781: return cheapBanshee ? 1 : 2;
         case 504859: case 504861: return 2;
-        case 500969: case 500970: case 500971: case 504901: case 504682: case 600992: return 1;
+        case 692224: case 692225: case 692226: case 504901: case 504682: case 600992: return 1;
         default: return 0;
     }
 }

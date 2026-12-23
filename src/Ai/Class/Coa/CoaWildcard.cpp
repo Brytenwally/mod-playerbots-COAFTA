@@ -1,3 +1,7 @@
+// FTA: Wildcard needs the CoA core's own system for it, which FTA does not have. The file is kept as it is
+// upstream; without that system the answers at its end are used, those of a realm that does not play it.
+#if __has_include("AscensionWildcard.h")
+
 /*
  * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
  * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1035,3 +1039,37 @@ std::vector<uint32> WildcardBuildSpells(Player const* bot)
     }
     return spells;
 }
+
+#else
+
+#include "CoaWildcard.h"
+
+#include "Player.h"
+
+bool IsWildcardRealm() { return false; }
+bool IsWildcardHeroBot(Player const* /*player*/) { return false; }
+bool IsCoaBot(Player const* player) { return player && IsAscensionClass(player->getClass()); }
+CoaRole GetWildcardRole(Player const* /*player*/) { return CoaRole::Dps; }
+CoaStyle GetWildcardStyle(Player const* /*player*/) { return CoaStyle::Melee; }
+uint8 GetWildcardPrimaryStats(Player const* /*player*/) { return 0; }
+bool DraftWildcardBuild(Player* /*bot*/) { return false; }
+void ResetWildcardBuild(Player* /*bot*/) {}
+bool RedraftWildcardBot(Player* /*bot*/, bool /*reequip*/) { return false; }
+
+bool SetWildcardRole(Player* /*bot*/, CoaRole /*role*/, bool /*reequip*/, std::string& error)
+{
+    error = "this realm does not play Wildcard";
+    return false;
+}
+
+char const* WildcardRoleName(CoaRole role)
+{
+    return role == CoaRole::Tank ? "tank" : role == CoaRole::Heal ? "healer" : "damage";
+}
+
+std::vector<std::string> DescribeWildcard(Player const* /*bot*/) { return {}; }
+bool TakeDueWildcardPath(Player const* /*bot*/) { return false; }
+std::vector<uint32> WildcardBuildSpells(Player const* /*bot*/) { return {}; }
+std::vector<std::pair<uint32, uint32>> WildcardBuildSynergies(Player const* /*bot*/) { return {}; }
+
+#endif

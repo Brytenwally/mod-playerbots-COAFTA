@@ -2,6 +2,12 @@
 > **This is the Conquest of Azeroth fork of mod-playerbots.** Build instructions, recommended settings and the current
 > status of the CoA bots are in **[README_COA.md](README_COA.md)**.
 
+> [!IMPORTANT]
+> **This copy runs on the From The Ashes core**
+> ([AzerothCore_FTA](https://github.com/Brytenwally/AzerothCore_FTA) with
+> [COA-classes-FTA](https://github.com/Brytenwally/COA-classes-FTA)). What differs is in [CLAUDE.md](CLAUDE.md). For the
+> original, see [Zyth45/mod-playerbots](https://github.com/Zyth45/mod-playerbots).
+
 > [!NOTE]
 > **News, new versions and support for the CoA bots: the SquidBots Discord, https://discord.gg/DTJceaG9Ky**
 

@@ -105,6 +105,9 @@
 #include <string>
 #include <utility>
 
+// FTA: VehicleDefines.h does not name this one. Vehicle.dbc flag of the cannons: the vehicle cannot move.
+constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
+
 namespace
 {
 constexpr uint32 SPELL_TITAN_GRIP = 49152;
@@ -1815,8 +1818,8 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             bot->GetMotionMaster()->Clear();
 
             // Unit* currentTarget = GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
-            bot->GetMotionMaster()->MoveKnockbackFromForPlayer(bot->GetPositionX() - vcos, bot->GetPositionY() - vsin,
-                                                               horizontalSpeed, verticalSpeed);
+            bot->GetMotionMaster()->MoveKnockbackFrom(bot->GetPositionX() - vcos, bot->GetPositionY() - vsin,
+                                                      horizontalSpeed, verticalSpeed, true);  // FTA
 
             // bot->AddUnitMovementFlag(MOVEMENTFLAG_FALLING);
             // bot->AddUnitMovementFlag(MOVEMENTFLAG_FORWARD);
@@ -2558,14 +2561,9 @@ bool PlayerbotAI::DoSpecificAction(std::string const name, Event event, bool sil
     return false;
 }
 
-bool PlayerbotAI::PlaySound(uint32 emote)
+bool PlayerbotAI::PlaySound(uint32 /*emote*/)
 {
-    if (EmotesTextSoundEntry const* soundEntry = FindTextSoundEmoteFor(emote, bot->getRace(), bot->getGender()))
-    {
-        bot->PlayDistanceSound(soundEntry->SoundId);
-        return true;
-    }
-
+    // FTA: the core does not load EmotesTextSound.dbc, so there is no emote sound to play.
     return false;
 }
 
@@ -4722,8 +4720,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // A spell with a cast time waits until the bot stands still, tested before the Spell is built: Spell::GetCastTime is
     // only set by prepare(), so the test made after it never held, and cancel() on a spell never prepared is not safe.
     // The core's own condition (Spell::prepare): CoA lets some spells be cast on the move.
-    if (bot->isMoving() && (spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) && spellInfo->CalcCastTime(bot) &&
-        !bot->HasManastormMovementGrace() && !bot->CanCastSpellWhileMoving(spellInfo))
+    if (bot->isMoving() && (spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) && spellInfo->CalcCastTime(bot))  // FTA: no cast times on the move
     {
         if (HasStrategy("debug spell", BOT_STATE_NON_COMBAT))
             TellMasterNoFacing("Cannot cast " + ChatHelper::FormatSpell(spellInfo) + " while moving");

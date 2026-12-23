@@ -6,6 +6,7 @@
 
 #include "BisListMgr.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Field.h"
 #include "Log.h"
 #include "QueryResult.h"

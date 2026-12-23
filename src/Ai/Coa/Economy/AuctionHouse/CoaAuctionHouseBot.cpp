@@ -47,8 +47,7 @@
 #include "World.h"
 #include "GameTime.h"
 #include "SpellMgr.h"
-#include "AscensionBloodforging.h"
-#include "AscensionItemScalingPolicy.h"
+#include "CoaCoreGaps.h"
 #include <algorithm>
 #include <cmath>
 

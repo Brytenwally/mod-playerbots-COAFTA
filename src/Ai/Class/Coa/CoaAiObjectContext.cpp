@@ -18,7 +18,6 @@
 #include "CoaReborn.h"
 #include "CoaSpecialization.h"
 #include "CoaWildcard.h"
-#include "AscensionWildcard.h"
 #include "CombatStrategy.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
@@ -297,7 +296,7 @@ bool ForcesCasterForward(SpellInfo const* info)
 {
     // A leap made by a script, which the spell's effects do not show: Vault (Witch Hunter), about 16 yd forward
     // every 12 s, took a main tank out of its healers' reach and into two more packs (ladiabale, Gruul 2.5).
-    if (info->Id == 500085)
+    if (info->Id == 691575)  // FTA id, CoA 500085
         return true;
     for (SpellEffectInfo const& effect : info->Effects)
         if (IsAuraEffect(effect) && effect.ApplyAuraName == SPELL_AURA_FORCE_MOVE_FORWARD &&
@@ -1026,7 +1025,7 @@ void Classify(SpellInfo const* info, CoaAbility& ability, uint8 depth = 0)
     // Assume Peak Posture (Guardian, 500344) is cosmetic, never runs out and ends with any movement. IsStance
     // takes it for a stance, so "coa buff" could stop the bot to cast it (1 s) and count it as the stance the
     // bot stands in. It is no stance and no buff.
-    if (!depth && info->Id == 500344)
+    if (!depth && info->Id == 691793)  // FTA id, CoA 500344
         ability.kind &= ~(KIND_STANCE | KIND_BUFF);
 
     // Befriend Beast (Ranger, 562301) possesses a beast for 40 s: no bot can steer it, and the beast and
@@ -1235,6 +1234,8 @@ std::vector<KnownEntry> const& KnownEntries(Player* bot, std::shared_ptr<ClassKi
 
         // A Wildcard Hero's higher ranks are a SpellRank ladder of the client, not a server chain: cast the
         // highest rank of the ladder it knows and has reached.
+        // FTA: no Wildcard, no such ladders.
+#if __has_include("AscensionWildcard.h")
         if (IsWildcardHeroBot(bot))
         {
             auto const& ladders = AscensionWildcard::LoadedTables().RankLadders;
@@ -1244,6 +1245,7 @@ std::vector<KnownEntry> const& KnownEntries(Player* bot, std::shared_ptr<ClassKi
                         rank && rank->SpellLevel <= bot->GetLevel() && bot->HasSpell(rankSpellId))
                         info = rank;
         }
+#endif
 
         cache.entries.push_back({&ability, info});
     }
@@ -5043,9 +5045,6 @@ public:
             return false;
         // A player who tanks for the group ("tank main on") leads the pulls.
         if (CoaPlayerMainTank::FlaggedInGroup(bot->GetGroup(), bot))
-            return false;
-        // A Manastorm floor is one room with its boss: the tank pulled the boss across it on its own (17/10).
-        if (bot->GetScriptedPrivateMapId() != MAPID_INVALID)
             return false;
         Player* master = GroupPlayer(botAI, bot);
         if (!master || !OnSameInstance(bot, master))

@@ -1,3 +1,7 @@
+// FTA: Warcraft Reborn needs the CoA core's own system for it, which FTA does not have. The file is kept as it is
+// upstream; without that system the answers at its end are used, those of a realm that does not play it.
+#if __has_include("AscensionWarcraftRebornRules.h")
+
 #include "CoaReborn.h"
 
 #include "AscensionCoATalentState.h"
@@ -696,3 +700,59 @@ uint32 LoadWcrBuilds()
     SpecCache.clear();
     return rows;
 }
+
+#else
+
+#include "CoaReborn.h"
+
+#include "Player.h"
+#include "SharedDefines.h"
+
+bool IsRebornRealm() { return false; }
+bool IsRebornClass(uint8 classId) { return classId >= CLASS_WARRIOR && classId <= CLASS_DRUID && classId != 10; }
+bool IsRebornBot(Player const* /*player*/) { return false; }
+uint32 RebornSpellId(uint32 spellId) { return spellId; }
+bool KnowsSpellOrTwin(Player const* player, uint32 spellId) { return player->HasSpell(spellId); }
+bool HasAuraOrTwin(Unit const* unit, uint32 spellId, ObjectGuid caster) { return unit->HasAura(spellId, caster); }
+Trainer::Trainer const* RebornTrainerFor(Trainer::Trainer const* stock, Player const* /*player*/) { return stock; }
+void LearnRebornBasics(Player* /*bot*/) {}
+uint32 ForgetStockTwins(Player* /*bot*/) { return 0; }
+
+bool PlaysCatDruid(Player const* bot, uint32 catForm, uint32 thickHide)
+{
+    return bot->HasSpell(catForm) && !bot->HasAura(thickHide);
+}
+
+bool PlaysBearDruid(Player const* bot, uint32 thickHide) { return bot->HasAura(thickHide); }
+
+uint8 GetWcrSpec(Player const* /*bot*/) { return 0; }
+WcrRole GetWcrSpecRole(uint8 /*classId*/, uint8 /*spec*/) { return WcrRole::MeleeDps; }
+std::string GetWcrSpecName(uint8 /*classId*/, uint8 /*spec*/) { return ""; }
+
+char const* WcrRoleName(WcrRole role)
+{
+    return role == WcrRole::Tank ? "tank" : role == WcrRole::Heal ? "healer" : "damage";
+}
+
+CoaRole ToCoaRole(WcrRole role)
+{
+    return role == WcrRole::Tank ? CoaRole::Tank : role == WcrRole::Heal ? CoaRole::Heal : CoaRole::Dps;
+}
+
+CoaRole GetWcrRole(Player const* /*bot*/) { return CoaRole::Dps; }
+bool IsWcrRanged(Player const* /*bot*/) { return false; }
+bool WcrClassCanPlay(uint8 /*classId*/, CoaRole /*role*/) { return false; }
+bool ApplyWcrBuild(Player* /*bot*/) { return false; }
+void EnsureWcrBuild(Player* /*bot*/) {}
+
+bool SetWcrSpec(Player* /*bot*/, uint8 /*spec*/, std::string& error)
+{
+    error = "this realm does not play Warcraft Reborn";
+    return false;
+}
+
+bool SwitchWcrRole(Player* /*bot*/, CoaRole /*role*/) { return false; }
+std::vector<std::string> DescribeWcr(Player const* /*bot*/) { return {}; }
+uint32 LoadWcrBuilds() { return 0; }
+
+#endif

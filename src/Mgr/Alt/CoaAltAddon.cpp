@@ -184,8 +184,7 @@ bool InLog(QuestStatus status)
 // Everything CanTakeQuest checks but the chain: previous quests and a previous quest still in the log.
 bool BlockedOutsideChain(Player* bot, Quest const* quest)
 {
-    return !sScriptMgr->OnPlayerCanTakeQuest(bot, quest) ||
-           sDisableMgr->IsDisabledFor(DISABLE_TYPE_QUEST, quest->GetQuestId(), bot) ||
+    return sDisableMgr->IsDisabledFor(DISABLE_TYPE_QUEST, quest->GetQuestId(), bot) ||
            !bot->SatisfyQuestStatus(quest, false) || !bot->SatisfyQuestExclusiveGroup(quest, false) ||
            !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false) ||
            !bot->SatisfyQuestLevel(quest, false) || !bot->SatisfyQuestSkill(quest, false) ||

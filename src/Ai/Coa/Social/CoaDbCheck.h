@@ -8,6 +8,7 @@
 #define PLAYERBOTS_COADBCHECK_H
 
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Log.h"
 #include "QueryResult.h"
 

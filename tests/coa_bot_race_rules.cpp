@@ -19,7 +19,7 @@ int main()
                 assert(Allowed(race, none, custom, excluded) == IsCoaBotRaceAllowed(race, custom, excluded));
 
         // The 3.1.3 gender lists, as they were written in RandomPlayerbotFactory.cpp.
-        bool const maleOnly = race == 15 || race == 17 || race == 18 || (race >= 22 && race <= 26) || race == 32 ||
+        bool const maleOnly = race == 32 ||  // FTA: 15, 17, 18 and 22 to 26 left the list
                               race == 50 || race == 53 || race == 68 || race == 69 || race == 83 || race == 97;
         bool const femaleOnly = race == 57;
         Gender const g = ResolveGender(none, race, false);

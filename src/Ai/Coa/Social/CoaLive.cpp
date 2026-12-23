@@ -74,6 +74,7 @@
 #include "CoaSpecialization.h"
 #include "AscensionSpecialization.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "EmoteAction.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
@@ -2688,7 +2689,7 @@ public:
                         PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT,
                         PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT,  // IA MIND+ in guild chat (never called without it)
                         PLAYERHOOK_CAN_PLAYER_USE_CHAT, PLAYERHOOK_ON_TEXT_EMOTE, PLAYERHOOK_ON_PLAYER_JUST_DIED,
-                        PLAYERHOOK_ON_PLAYER_ENVIRONMENTAL_DAMAGE})
+                        PLAYERHOOK_ON_MODIFY_ENVIRONMENTAL_DAMAGE})
     {
     }
 
@@ -2888,7 +2889,8 @@ public:
     }
 
     // A deadly fall of a real player: its death next has the fall's lines.
-    bool OnPlayerEnvironmentalDamage(Player* player, uint32 type, uint32 damage) override
+    // FTA: this hook runs after resistances, just before the damage is dealt.
+    void OnPlayerModifyEnvironmentalDamage(Player* player, uint32 type, uint32& damage, uint32& /*absorb*/) override
     {
         if (PlayerRepliesOn() && player && type == DAMAGE_FALL && IsRealPlayer(player) &&
             CoaPlayerReply::DeadlyFall(damage, player->GetHealth()))
@@ -2898,7 +2900,6 @@ public:
             if (fallAt.size() > 20000)
                 fallAt.clear();
         }
-        return true;
     }
 
     // A death: of a real player, the bots near it say a word; of anyone in a dungeon group, maybe a wipe.

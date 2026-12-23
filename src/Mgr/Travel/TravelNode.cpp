@@ -5,6 +5,7 @@
  */
 
 #include "TravelNode.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "BudgetValues.h"
 #include "PathGenerator.h"
 #include "Playerbots.h"

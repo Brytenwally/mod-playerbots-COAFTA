@@ -6,6 +6,7 @@
 
 #include "PlayerbotDungeonRepository.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Field.h"
 #include "Log.h"
 #include "QueryResult.h"    // Required due to a poor implementation by AC

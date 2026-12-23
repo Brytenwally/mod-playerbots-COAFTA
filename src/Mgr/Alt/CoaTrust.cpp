@@ -10,6 +10,7 @@
 #include "CoaTrustRules.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Group.h"
 #include "Map.h"
 #include "Player.h"

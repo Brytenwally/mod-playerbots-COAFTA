@@ -5,6 +5,7 @@
  */
 
 #include "GuildTaskMgr.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "ChatHelper.h"
 #include "Group.h"
 #include "GuildMgr.h"

@@ -33,10 +33,21 @@
 #include "CoaLiveMindRules.h"
 #include "Config.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "DatabaseLoader.h"
 #include "GuildTaskMgr.h"
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
+#include "CheckMountStateAction.h"
+#include "BuiltInConfig.h"
+#include "DBUpdater.h"
+#include "ModuleDBUpdater.h"
+#include <mysqld_error.h>
+#include "AllMapScript.h"
+#include "GlobalScript.h"
+#include "ServerScript.h"
+#include "SessionScript.h"
+#include "WorldScript.h"
 #include "PlayerbotCommandScript.h"
 #include "PlayerbotCommandServer.h"
 #include "PlayerbotGuildMgr.h"
@@ -61,13 +72,66 @@ public:
 
     bool OnModuleDatabasesLoading() override
     {
-        DatabaseLoader playerbotLoader("server.playerbots");
-        playerbotLoader.SetUpdateFlags(sConfigMgr->GetOption<bool>("Playerbots.Updates.EnableDatabases", true)
-                                           ? DatabaseLoader::DATABASE_PLAYERBOTS
-                                           : 0);
-        playerbotLoader.AddDatabase(PlayerbotsDatabase, "Playerbots");
+        std::string const dbString = sConfigMgr->GetOption<std::string>("PlayerbotsDatabaseInfo", "");
+        if (dbString.empty())
+        {
+            LOG_ERROR("server.playerbots", "Playerbots database is not specified in configuration file");
+            return false;
+        }
 
-        return playerbotLoader.Load();
+        uint8 const workerThreads = sConfigMgr->GetOption<uint8>("PlayerbotsDatabase.WorkerThreads", 1);
+        uint8 const synchThreads = sConfigMgr->GetOption<uint8>("PlayerbotsDatabase.SynchThreads", 2);
+        PlayerbotsDatabase.SetConnectionInfo(dbString, workerThreads, synchThreads);
+
+        bool const updatesEnabled = sConfigMgr->GetOption<bool>("Playerbots.Updates.EnableDatabases", true);
+        if (updatesEnabled && !DBUpdaterUtil::CheckExecutable())
+            return false;
+
+        uint32 error = PlayerbotsDatabase.Open();
+        if (error == ER_BAD_DB_ERROR && updatesEnabled)
+        {
+            // Database missing: create it through the mysql CLI and connect again
+            if (!ModuleDBUpdater::Create(PlayerbotsDatabase))
+                return false;
+
+            error = PlayerbotsDatabase.Open();
+        }
+
+        if (error)
+        {
+            LOG_ERROR("server.playerbots", "Cannot connect to the playerbots database, error {}", error);
+            return false;
+        }
+
+        if (updatesEnabled)
+        {
+            DBUpdaterInfo const info = {
+                "Playerbots",
+                BuiltInConfig::GetSourceDirectory() + "/modules/mod-playerbots",
+                BuiltInConfig::GetSourceDirectory() + "/modules/mod-playerbots/data/sql/playerbots/base/",
+                "db_playerbot"
+            };
+
+            if (!ModuleDBUpdater::Populate(PlayerbotsDatabase, info))
+            {
+                LOG_ERROR("server.playerbots", "Could not populate the playerbots database, see log for details.");
+                return false;
+            }
+
+            if (!ModuleDBUpdater::Update(PlayerbotsDatabase, info))
+            {
+                LOG_ERROR("server.playerbots", "Could not update the playerbots database, see log for details.");
+                return false;
+            }
+        }
+
+        if (!PlayerbotsDatabase.PrepareStatements())
+        {
+            LOG_ERROR("server.playerbots", "Could not prepare statements of the playerbots database, see log for details.");
+            return false;
+        }
+
+        return true;
     }
 
     void OnModuleDatabasesKeepAlive() override { PlayerbotsDatabase.KeepAlive(); }
@@ -75,12 +139,6 @@ public:
     void OnModuleDatabasesClosing() override { PlayerbotsDatabase.Close(); }
 
     void OnDatabaseWarnAboutSyncQueries(bool apply) override { PlayerbotsDatabase.WarnAboutSyncQueries(apply); }
-
-    void OnDatabaseSelectIndexLogout(Player* player, uint32& statementIndex, uint32& statementParam) override
-    {
-        statementIndex = CHAR_UPD_CHAR_OFFLINE;
-        statementParam = player->GetGUID().GetCounter();
-    }
 
     void OnDatabaseGetDBRevision(std::map<std::string, std::string>& revisions) override
     {
@@ -117,8 +175,39 @@ public:
         PLAYERHOOK_ON_LOOT_ITEM,
         PLAYERHOOK_ON_GROUP_ROLL_REWARD_ITEM,
         PLAYERHOOK_ON_BEFORE_TELEPORT,
-        PLAYERHOOK_ON_PLAYER_JUST_DIED
+        PLAYERHOOK_ON_PLAYER_JUST_DIED,
+        PLAYERHOOK_ON_BEFORE_LOGOUT,
+        PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
+        PLAYERHOOK_ON_BEFORE_PETITION_SIGN
     }) {}
+
+    // FTA: the next three stand in for the playerbots core's PlayerbotScript hooks (logout, kill task, petition).
+    void OnPlayerBeforeLogout(Player* player) override
+    {
+        if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
+        {
+            PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
+
+            if (botAI == nullptr || IsSelfBot(player))
+                playerbotMgr->LogoutAllBots();
+        }
+
+        sRandomPlayerbotMgr.OnPlayerLogout(player);
+    }
+
+    void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
+    {
+        if (player)
+            GuildTaskMgr::instance().CheckKillTask(player, killed);
+        CoaTrust::OnKill(player, killed);  // the trust of a player in the bots that fought with him
+    }
+
+    void OnPlayerBeforePetitionSign(Player* player, ObjectGuid /*petitionGuid*/, bool& alreadySignedByAccount) override
+    {
+        // bots share accounts, so the same-account rule must not stop them from signing each other
+        if (alreadySignedByAccount && PlayerbotsMgr::instance().GetPlayerbotAI(player) != nullptr)
+            alreadySignedByAccount = false;
+    }
 
     // An alt on a gathering mission counts its deaths: it gives up at AiPlayerbot.Missions.MaxDeaths.
     void OnPlayerJustDied(Player* player) override
@@ -565,14 +654,90 @@ class PlayerbotsServerScript : public ServerScript
 {
 public:
     PlayerbotsServerScript() : ServerScript("PlayerbotsServerScript", {
+        SERVERHOOK_ON_PACKET_SENT,
         SERVERHOOK_CAN_PACKET_RECEIVE
     }) {}
 
-    void OnPacketReceived(WorldSession* session, WorldPacket const& packet) override
+    void OnPacketSent(WorldSession* session, WorldPacket const& packet) override
+    {
+        Player* player = session->GetPlayer();
+
+        if (player == nullptr)
+            return;
+
+        PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
+
+        if (botAI != nullptr)
+            botAI->HandleBotOutgoingPacket(packet);
+
+        if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
+            playerbotMgr->HandleMasterOutgoingPacket(packet);
+    }
+
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
         if (Player* player = session->GetPlayer())
             if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
                 playerbotMgr->HandleMasterIncomingPacket(packet);
+
+        return true;
+    }
+};
+
+class PlayerbotsSessionScript : public SessionScript
+{
+public:
+    PlayerbotsSessionScript() : SessionScript("PlayerbotsSessionScript", {
+        SESSIONHOOK_ON_UPDATE
+    }) {}
+
+    // Runs on the world thread for every real session: drains the packet queues of the bots it owns
+    void OnSessionUpdate(WorldSession* session, uint32 /*diff*/) override
+    {
+        if (Player* player = session->GetPlayer())
+            if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
+                playerbotMgr->UpdateSessions();
+    }
+};
+
+class PlayerbotsAllMapScript : public AllMapScript
+{
+public:
+    PlayerbotsAllMapScript() : AllMapScript("PlayerbotsAllMapScript", {
+        ALLMAPHOOK_CAN_SEND_OBJECT_UPDATES_TO_PLAYER
+    }) {}
+
+    // Bots have no client to render object updates; only self bots still need them
+    bool CanSendObjectUpdatesToPlayer(Map* /*map*/, Player* player) override
+    {
+        PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
+
+        if (botAI == nullptr)
+            return true;
+
+        return IsSelfBot(player);
+    }
+};
+
+class PlayerbotsGlobalScript : public GlobalScript
+{
+public:
+    PlayerbotsGlobalScript() : GlobalScript("PlayerbotsGlobalScript", {
+        GLOBALHOOK_CAN_CREATE_LFG_PROPOSAL
+    }) {}
+
+    // Never form a dungeon group made only of bots
+    bool CanCreateLfgProposal(lfg::Lfg5Guids const& guids) override
+    {
+        for (ObjectGuid const& guid : guids.guids)
+        {
+            Player* player = ObjectAccessor::FindPlayer(guid);
+
+            if (guid.IsGroup() || IsRealPlayer(player) || IsSelfBot(player))
+                return true;
+        }
+
+        return false;
     }
 };
 
@@ -634,6 +799,8 @@ public:
         if (sPlayerbotAIConfig.coaStartupCheckOnly)  // AiPlayerbot.StartupCheckOnly: no bot, nothing to update
             return;
 
+        PlayerbotHolder::UpdatePendingLogins();  // FTA: the logins whose database answer is in
+        sRandomPlayerbotMgr.UpdateSessions();    // Per-bot updates only
         PlayerbotWorldThreadProcessor::instance().Update(diff);
         sRandomPlayerbotMgr.UpdateAI(diff);  // World thread only
         sRandomPlayerbotMgr.CoaReleaseOrphanGroups();
@@ -648,102 +815,6 @@ public:
         PlayerbotCommandServer::instance().Stop();
         CityDuels::ReleaseAll(false);
         CoaTrust::Flush(0, true);
-    }
-};
-
-class PlayerbotsScript : public PlayerbotScript
-{
-public:
-    PlayerbotsScript() : PlayerbotScript("PlayerbotsScript") {}
-
-    bool OnPlayerbotCheckLFGQueue(lfg::Lfg5Guids const& guidsList) override
-    {
-        bool nonBotFound = false;
-
-        for (ObjectGuid const& guid : guidsList.guids)
-        {
-            Player* player = ObjectAccessor::FindPlayer(guid);
-
-            if (guid.IsGroup() || IsRealPlayer(player) || IsSelfBot(player))
-            {
-                nonBotFound = true;
-                break;
-            }
-        }
-
-        return nonBotFound;
-    }
-
-    void OnPlayerbotCheckKillTask(Player* player, Unit* victim) override
-    {
-        if (player)
-            GuildTaskMgr::instance().CheckKillTask(player, victim);
-        CoaTrust::OnKill(player, victim);  // the trust of a player in the bots that fought with him
-    }
-
-    void OnPlayerbotCheckPetitionAccount(Player* player, bool& found) override
-    {
-        if (!found)
-            return;
-
-        if (PlayerbotsMgr::instance().GetPlayerbotAI(player) != nullptr)
-            found = false;
-    }
-
-    bool OnPlayerbotCheckUpdatesToSend(Player* player) override
-    {
-        PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
-
-        if (botAI == nullptr)
-            return true;
-
-        return IsSelfBot(player);
-    }
-
-    void OnPlayerbotPacketSent(Player* player, WorldPacket const* packet) override
-    {
-        if (player == nullptr)
-            return;
-
-        PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
-
-        if (botAI != nullptr)
-            botAI->HandleBotOutgoingPacket(*packet);
-
-        if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
-            playerbotMgr->HandleMasterOutgoingPacket(*packet);
-    }
-
-    void OnPlayerbotUpdate(uint32 /*diff*/) override
-    {
-        if (sPlayerbotAIConfig.coaStartupCheckOnly)
-            return;
-
-        sRandomPlayerbotMgr.UpdateSessions();  // Per-bot updates only
-    }
-
-    void OnPlayerbotUpdateSessions(Player* player) override
-    {
-        if (player)
-            if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
-                playerbotMgr->UpdateSessions();
-    }
-
-    void OnPlayerbotLogout(Player* player) override
-    {
-        if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
-        {
-            PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
-
-            if (botAI == nullptr || IsSelfBot(player))
-                playerbotMgr->LogoutAllBots();
-        }
-
-        sRandomPlayerbotMgr.OnPlayerLogout(player);
-    }
-
-    void OnPlayerbotLogoutBots() override
-    {
         LOG_INFO("playerbots", "Logging out all bots...");
         sRandomPlayerbotMgr.LogoutAllBots();
     }
@@ -834,7 +905,9 @@ void AddPlayerbotsScripts()
     new PlayerbotsMiscScript();
     new PlayerbotsServerScript();
     new PlayerbotsWorldScript();
-    new PlayerbotsScript();
+    new PlayerbotsSessionScript();
+    new PlayerbotsAllMapScript();
+    new PlayerbotsGlobalScript();
     new PlayerBotsBGScript();
     AddPlayerbotsSecureLoginScripts();
     AddPlayerbotsSelfBotAfkScripts();

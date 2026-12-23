@@ -23,7 +23,7 @@
 #include "AiObjectContext.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
-#include "AscensionBloodforging.h"
+#include "CoaCoreGaps.h"
 #include "CoaGearRules.h"
 #include "CoaSpecLookup.h"
 #include "CoaSpecStatWeights.h"
@@ -49,6 +49,7 @@
 #include "ItemTemplate.h"
 #include "ItemVisitors.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Log.h"
 #include "LootMgr.h"
 #include "ObjectMgr.h"
@@ -73,7 +74,7 @@
 #include "AscensionCustomClassData.h"
 #include "AscensionSpellProgressionData.h"
 #include "AscensionCoATalentData.h"
-#include "AscensionLiveBaselineData.h"
+#include "AscensionStarterData.h"  // FTA: starter spells, gear and talent proficiencies
 #include "AscensionTaughtAbilityData.h"
 #include <cstdio>
 #include <mutex>

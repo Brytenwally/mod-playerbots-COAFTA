@@ -32,6 +32,7 @@
 #include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupScript.h"

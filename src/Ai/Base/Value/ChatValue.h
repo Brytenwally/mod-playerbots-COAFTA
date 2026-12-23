@@ -7,11 +7,10 @@
 #ifndef PLAYERBOTS_CHATVALUE_H
 #define PLAYERBOTS_CHATVALUE_H
 
+#include "SharedDefines.h"
 #include "Value.h"
 
 class PlayerbotAI;
-
-enum ChatMsg : uint32;
 
 class ChatValue : public ManualSetValue<ChatMsg>
 {

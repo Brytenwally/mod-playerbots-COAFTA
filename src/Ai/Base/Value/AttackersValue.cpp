@@ -311,26 +311,10 @@ bool AttackersValue::IsValidTarget(Unit* attacker, Player* bot)
 // CoA: Manastorm puts the skull on each floor's boss (Manastorm.Objective.RaidSkull), about 50 yd from the entrance,
 // in sight, behind its guards and the dungeon's own packs. That skull is no pull order until someone of the group
 // fights the boss: the bots ran alone onto it through the packs and died, floor after floor (issue #59, Discord 01/11).
-bool AttackersValue::IsMarkedTargetAllowed(Unit* target, Player* bot)
+// FTA has no Manastorm, so every marked target is allowed.
+bool AttackersValue::IsMarkedTargetAllowed(Unit* /*target*/, Player* /*bot*/)
 {
-    if (!target || !bot->GetMap()->IsScriptedPrivateInstance())
-        return true;
-
-    if (Unit* victim = target->GetVictim())
-        if (Player* owner = victim->GetCharmerOrOwnerPlayerOrPlayerItself())
-            if (owner == bot || bot->IsInSameRaidWith(owner))
-                return true;
-
-    if (target->IsEngagedBy(bot))
-        return true;
-
-    if (Group* group = bot->GetGroup())
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->GetSource())
-                if (member->IsInWorld() && member->GetMapId() == bot->GetMapId() && target->IsEngagedBy(member))
-                    return true;
-
-    return false;
+    return true;
 }
 
 bool PossibleAddsValue::Calculate()

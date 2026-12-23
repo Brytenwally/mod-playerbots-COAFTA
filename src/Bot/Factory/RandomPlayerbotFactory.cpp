@@ -16,6 +16,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Log.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -154,6 +155,15 @@ Player* RandomPlayerbotFactory::CreateRandomBot(WorldSession* session, uint8 cls
         name = surnamed;
     }
 
+    // FTA: CharSections.dbc base section values and the flag of the sections kept for Death Knights
+    enum CharSectionType : uint32
+    {
+        SECTION_TYPE_SKIN = 0,
+        SECTION_TYPE_FACE = 1,
+        SECTION_TYPE_HAIR = 3
+    };
+    constexpr uint32 SECTION_FLAG_DEATH_KNIGHT = 0x4;
+
     std::vector<uint8> skinColors, facialHairTypes;
     std::vector<std::pair<uint8, uint8>> faces, hairs;
     // CoA: the draw had no criterion and also picked the sections reserved to Death Knights
@@ -172,25 +182,29 @@ Player* RandomPlayerbotFactory::CreateRandomBot(WorldSession* session, uint8 cls
             continue;
 
         // look=simple in the race's line: the first variant only, for races whose other variants lack textures.
-        if (!CoaBotRace::KeepSection(raceProfile.look, uint8(charSection->GenType), uint8(charSection->Type)))
+        if (!CoaBotRace::KeepSection(raceProfile.look, uint8(charSection->BaseSection), uint8(charSection->VariationIndex)))
             continue;
 
-        switch (charSection->GenType)
+        switch (charSection->BaseSection)
         {
             case SECTION_TYPE_SKIN:
-                skinColors.push_back(charSection->Color);
+                skinColors.push_back(charSection->ColorIndex);
                 break;
             case SECTION_TYPE_FACE:
-                faces.push_back(std::pair<uint8, uint8>(charSection->Type, charSection->Color));
-                break;
-            case SECTION_TYPE_FACIAL_HAIR:
-                facialHairTypes.push_back(charSection->Type);
+                faces.push_back(std::pair<uint8, uint8>(charSection->VariationIndex, charSection->ColorIndex));
                 break;
             case SECTION_TYPE_HAIR:
-                hairs.push_back(std::pair<uint8, uint8>(charSection->Type, charSection->Color));
+                hairs.push_back(std::pair<uint8, uint8>(charSection->VariationIndex, charSection->ColorIndex));
                 break;
         }
     }
+
+    // FTA: facial hair styles come from CharacterFacialHairStyles.dbc. CharSections type 2 is only an extra
+    // texture layer that many of FTA's races lack.
+    if (raceProfile.look != CoaBotRace::Look::Simple)
+        for (CharacterFacialHairStylesEntry const* style : sCharacterFacialHairStylesStore)
+            if (style->Race == race && style->Gender == gender)
+                facialHairTypes.push_back(style->Variation);
 
     //uint8 skinColor = skinColors[urand(0, skinColors.size() - 1)]; //not used, line marked for removal.
 
@@ -901,7 +915,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
         RandomPlayerbotFactory factory;
 
         WorldSession* session = new WorldSession(accountId, "", 0x0, nullptr, SEC_PLAYER, EXPANSION_WRATH_OF_THE_LICH_KING,
-                                                time_t(0), LOCALE_enUS, 0, false, false, 0, true);
+                                                time_t(0), LOCALE_enUS, 0, false, false, 0);
         sessionBots.push_back(session);
 
         // A Wildcard realm plays Heroes only, as Darkmoon - Season 10 did: every character slot of the
@@ -910,9 +924,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
         // A Warcraft Reborn realm plays the original classes, the Hero excepted, and none of the CoA ones.
         bool const reborn = !wildcard && IsRebornRealm();
         std::vector<uint8> classes;
-        if (wildcard)
-            classes.assign(count < 10 ? 10 - count : 0, CLASS_HERO);
-        else if (reborn)
+        if (reborn)
         {
             for (uint8 cls = CLASS_WARRIOR; cls <= CLASS_DRUID; ++cls)
                 if (IsRebornClass(cls))

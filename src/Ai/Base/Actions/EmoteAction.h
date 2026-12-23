@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_EMOTEACTION_H
 #define PLAYERBOTS_EMOTEACTION_H
 
+#include "SharedDefines.h"
 #include "Action.h"
 #include "NamedObjectContext.h"
 #include <map>
@@ -14,8 +15,6 @@
 class Player;
 class PlayerbotAI;
 class Unit;
-
-enum TextEmotes : uint32;
 
 class EmoteActionBase : public Action
 {

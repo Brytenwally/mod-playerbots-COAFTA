@@ -14,6 +14,8 @@
 #include "CharacterPackets.h"
 #include "Common.h"
 #include "DatabaseEnv.h"
+#include "LoginQueryHolder.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Define.h"
 #include "Group.h"
 #include "GuildMgr.h"
@@ -110,6 +112,8 @@ bool PlayerbotHolder::HasPendingLogins()
     return pending;
 }
 
+QueryHolderCallbackProcessor PlayerbotHolder::loginCallbacks;
+
 PlayerbotHolder::PlayerbotHolder() : PlayerbotAIBase(false) {}
 class PlayerbotLoginQueryHolder : public LoginQueryHolder
 {
@@ -173,7 +177,8 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
     botLoading.emplace(playerGuid, BotLoginProgress{ masterAccountId, time(nullptr), false });
 
     // Always login in with world session to avoid race condition
-    sWorld->AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(holder))
+    // FTA: run by PlayerbotHolder::UpdatePendingLogins on the world thread; the core has no World::AddQueryHolderCallback
+    loginCallbacks.AddCallback(CharacterDatabase.DelayQueryHolder(holder))
         .AfterComplete(
             [](SQLQueryHolderBase const& queryHolder)
             {
@@ -271,7 +276,7 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(PlayerbotLoginQueryHolder con
     // allows channels to work as intended)
     WorldSession* botSession =
         new WorldSession(botAccountId, "", 0x0, nullptr, SEC_PLAYER, EXPANSION_WRATH_OF_THE_LICH_KING, time_t(0),
-                         sWorld->GetDefaultDbcLocale(), 0, false, false, 0, true);
+                         sWorld->GetDefaultDbcLocale(), 0, false, false, 0);  // FTA: no socket = a bot session
 
     botSession->HandlePlayerLoginFromDB(holder);  // will delete lqh
 
@@ -310,6 +315,8 @@ void PlayerbotHolder::UpdateSessions()
     for (PlayerBotMap::const_iterator itr = GetPlayerBotsBegin(); itr != GetPlayerBotsEnd(); ++itr)
     {
         Player* const bot = itr->second;
+        // FTA: nothing else drives a bot session's async query, transaction and holder callbacks
+        bot->GetSession()->ProcessQueryCallbacks();
         if (bot->IsBeingTeleported())
         {
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
@@ -345,24 +352,18 @@ static bool IsLootOrGameObjectOpcode(OpcodeClient opcode)
 
 void PlayerbotHolder::HandleBotPackets(WorldSession* session)
 {
-    WorldPacket* packet;
-    while (session->GetPacketQueue().next(packet))
+    while (std::unique_ptr<WorldPacket> packet = session->NextQueuedPacket())
     {
         OpcodeClient opcode = static_cast<OpcodeClient>(packet->GetOpcode());
         ClientOpcodeHandler const* opHandle = opcodeTable[opcode];
         if (!opHandle)
         {
             LOG_ERROR("playerbots", "Unhandled opcode {} queued for bot session {}. Packet dropped.", static_cast<uint32>(opcode), session->GetAccountId());
-            delete packet;
             continue;
         }
         if (IsLootOrGameObjectOpcode(opcode) && !sScriptMgr->CanPacketReceive(session, *packet))
-        {
-            delete packet;
             continue;
-        }
         opHandle->Call(session, *packet);
-        delete packet;
     }
 }
 
@@ -823,7 +824,7 @@ void PlayerbotHolder::JoinBotChannels(Player* const bot)
                     //Currently in magons TBC, if you switch zones, then you join "Trade - <zone>" and "GuildRecruitment - <zone>"
                     //which is a core bug, should be "Trade - City" and "GuildRecruitment - City" in both 1.12 and TBC
                     //but if you (actual player) logout in a city and log back in - you join "City" versions
-                    snprintf(new_channel_name_buf, 100, channel->pattern[locale], GET_PLAYERBOT_AI(bot)->GetLocalizedAreaName(GetAreaEntryByAreaID(3459)).c_str());
+                    snprintf(new_channel_name_buf, 100, channel->pattern[locale], GET_PLAYERBOT_AI(bot)->GetLocalizedAreaName(sAreaTableStore.LookupEntry(3459)).c_str());
                     new_channel = cMgr->GetJoinChannel(new_channel_name_buf, channel->ChannelID);
                     break;
                 }

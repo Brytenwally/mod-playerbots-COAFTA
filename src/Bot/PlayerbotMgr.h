@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_PLAYERBOTMGR_H
 #define PLAYERBOTS_PLAYERBOTMGR_H
 
+#include "AsyncCallbackProcessor.h"
+#include "QueryHolder.h"
 #include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAIBase.h"
@@ -25,6 +27,7 @@ struct BotLoginProgress
     bool reported;
 };
 
+typedef AsyncCallbackProcessor<SQLQueryHolderCallback> QueryHolderCallbackProcessor;
 typedef std::map<ObjectGuid, Player*> PlayerBotMap;
 typedef std::map<std::string, std::set<std::string> > PlayerBotErrorMap;
 
@@ -41,6 +44,7 @@ public:
     bool IsAccountLinked(uint32 accountId, uint32 masterAccountId);
     void HandlePlayerBotLoginCallback(PlayerbotLoginQueryHolder const& holder);
     static bool HasPendingLogins();
+    static void UpdatePendingLogins() { loginCallbacks.ProcessReadyCallbacks(); }  // FTA: world thread, every tick
 
     void LogoutPlayerBot(ObjectGuid guid);
     void DisablePlayerBot(ObjectGuid guid);
@@ -73,6 +77,7 @@ protected:
 
     PlayerBotMap playerBots;
     static std::unordered_map<ObjectGuid, BotLoginProgress> botLoading;
+    static QueryHolderCallbackProcessor loginCallbacks;
 };
 
 class PlayerbotMgr : public PlayerbotHolder

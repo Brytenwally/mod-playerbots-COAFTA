@@ -18,6 +18,7 @@
 #include "CoaEconomyConf.h"
 #include "CoaEconomyDb.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "GameTime.h"
 #include "Log.h"
 #include "QueryCallback.h"

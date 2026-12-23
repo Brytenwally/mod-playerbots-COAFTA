@@ -25,7 +25,6 @@
 #include "CoaRulesetPvpRules.h"  // CoA World: High Risk / War Mode bots keep PvP on
 #include "CoaWorldBots.h"  // CoA World: CoaWorldIsBotHeld, CoaWorldHearthInstead, CoaWorldDensityOrderAccounts
 #include "CoaWorldLfgLevelRules.h"  // CoA World: bots near the player's level first
-#include "AscensionRulesets.h"
 #include "BattlegroundUtils.h"
 #include "AiFactory.h"
 #include "ArenaTeam.h"
@@ -43,6 +42,7 @@
 #include "DBCStores.h"
 #include "DBCStructure.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Define.h"
 #include "FleeManager.h"
 #include "GridNotifiers.h"
@@ -79,7 +79,8 @@
 #include "World.h"
 #include "WorldSessionMgr.h"
 #include <algorithm>
-#include <boost/thread/thread.hpp>
+#include "CoaCoreGaps.h"
+#include <thread>  // FTA: std::thread, the core does not link Boost.Thread
 #include <cstdlib>
 #include <ctime>
 #include <iomanip>
@@ -106,7 +107,7 @@ void PrintStatsThread() { sRandomPlayerbotMgr.PrintStats(); }
 
 void activatePrintStatsThread()
 {
-    boost::thread t(PrintStatsThread);
+    std::thread t(PrintStatsThread);
     t.detach();
 }
 
@@ -114,7 +115,7 @@ void CheckBgQueueThread() { sRandomPlayerbotMgr.CheckBgQueue(); }
 
 void activateCheckBgQueueThread()
 {
-    boost::thread t(CheckBgQueueThread);
+    std::thread t(CheckBgQueueThread);
     t.detach();
 }
 
@@ -122,7 +123,7 @@ void CheckLfgQueueThread() { sRandomPlayerbotMgr.CheckLfgQueue(); }
 
 void activateCheckLfgQueueThread()
 {
-    boost::thread t(CheckLfgQueueThread);
+    std::thread t(CheckLfgQueueThread);
     t.detach();
 }
 
@@ -130,7 +131,7 @@ void CheckPlayersThread() { sRandomPlayerbotMgr.CheckPlayers(); }
 
 void activateCheckPlayersThread()
 {
-    boost::thread t(CheckPlayersThread);
+    std::thread t(CheckPlayersThread);
     t.detach();
 }
 
@@ -1603,7 +1604,7 @@ void RandomPlayerbotMgr::CountRatedSoloNeeds()
 
     for (int bracket = BG_BRACKET_ID_FIRST; bracket < MAX_BATTLEGROUND_BRACKETS; ++bracket)
     {
-        for (BattlegroundQueueTypeId queueTypeId : { BATTLEGROUND_QUEUE_1v1, BATTLEGROUND_QUEUE_2v2, BATTLEGROUND_QUEUE_3v3 })
+        for (BattlegroundQueueTypeId queueTypeId : { BATTLEGROUND_QUEUE_2v2, BATTLEGROUND_QUEUE_3v3 })
         {
             BattlegroundInfo& info = BattlegroundData[queueTypeId][bracket];
             uint32 const realHealers = info.ratedSoloPlayerHealers;
@@ -4162,7 +4163,7 @@ namespace
 constexpr uint32 COA_RULESET_HIGH_RISK = 1004019;
 constexpr uint32 COA_RULESET_WAR_MODE = 1004119;
 constexpr uint32 COA_RULESET_PVE = 9931032;
-constexpr uint8 COA_RULESET_HIGH_RISK_MIN_LEVEL = 15;
+[[maybe_unused]] constexpr uint8 COA_RULESET_HIGH_RISK_MIN_LEVEL = 15;
 }
 
 // --- CoA World (CoA Monde session) ---
@@ -4198,6 +4199,10 @@ static void CoaResetBotPvp(Player* bot)
 // AiPlayerbot.CoaRulesetForBots, a share of the random bots is put in High Risk or War Mode instead: the bucket
 // comes from the guid, so a bot keeps its ruleset from one login to the next, and changing the shares moves
 // only the bots whose bucket changed side. Not in a battleground, in combat or dead.
+// FTA: no rulesets, so nothing to apply.
+#if !__has_include("AscensionRulesets.h")
+void RandomPlayerbotMgr::CoaApplyRuleset(Player* /*bot*/) {}
+#else
 void RandomPlayerbotMgr::CoaApplyRuleset(Player* bot)
 {
     if (!sPlayerbotAIConfig.coaRulesetForBots || !bot || !bot->IsInWorld() || !IsRandomBot(bot))
@@ -4240,6 +4245,7 @@ void RandomPlayerbotMgr::CoaApplyRuleset(Player* bot)
     // the auras the bot has, not the wanted ruleset, so a change the core refused never leaves High Risk unflagged.
     CoaSyncBotRulesetPvp(bot);
 }
+#endif
 
 void RandomPlayerbotMgr::CoaUpdateGear(Player* bot)
 {

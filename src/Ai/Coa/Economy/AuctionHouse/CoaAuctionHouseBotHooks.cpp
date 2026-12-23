@@ -259,7 +259,7 @@ public:
 
 void AddSC_coa_economy_ahbot()
 {
-    if (!CoaEconomy::Conf::Get<bool>(KEY_MODULE_ENABLE, true))
+    if (!CoaEconomy::Conf::Get<bool>(KEY_MODULE_ENABLE, false))
         return;
 
     new CoaAhBotWorldHooks();

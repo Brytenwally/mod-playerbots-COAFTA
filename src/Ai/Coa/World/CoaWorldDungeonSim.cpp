@@ -24,7 +24,7 @@
  * test runs). World thread only. Config: AiPlayerbot.CoaWorld.DungeonSim.*, off by default.
  */
 
-#include "AscensionRaidReleasePolicy.h"
+#include "CoaCoreGaps.h"
 #include "CoaQuietAchievements.h"
 #include "CoaWorldBots.h"
 #include "CoaWorldDungeonSimRules.h"

@@ -1,0 +1,55 @@
+# SquidBots on From The Ashes (FTA)
+
+SquidBots (the Conquest of Azeroth playerbots, version 3.5.2) adapted to the FTA core. Built in `modules/mod-playerbots`
+of [AzerothCore_FTA](https://github.com/Brytenwally/AzerothCore_FTA), next to
+[COA-classes-FTA](https://github.com/Brytenwally/COA-classes-FTA) in `modules/mod-coa-classes`, which it needs (the
+CoA talents, specs and class data headers). It replaces mod-playerbots-FTA, the first port, in the builds.
+
+The project notes (rules, class ids, data pipeline, CI, the user's PC) are in COA-classes-FTA's
+[CLAUDE.md](https://github.com/Brytenwally/COA-classes-FTA/blob/main/CLAUDE.md).
+
+## Rules
+
+- Branch `coa` is the main branch: commit and push there directly, no feature branches, no pull requests.
+- Never write secrets or personal data into files, commits or output. No client files or game data here.
+- After starting a CI build, keep checking it until it finishes, for up to 3 hours. If it fails, fix the errors, push
+  and start a new build without asking, unless the user says otherwise. Then report what happened.
+- Keep this file up to date as a toolbox after each successful step, without being asked.
+- SquidBots' own rule: a published SQL file never changes; a change is a new file.
+
+## What differs from upstream
+
+Every changed place has a comment starting with `FTA`: `grep -rn "FTA" src conf` lists them. Keep changes that small, so
+that a new SquidBots version merges.
+
+- **Playerbots database**: owned by the module (`src/Db/PlayerbotsDatabase*`, `ModuleDBUpdater`); the CoA core has it
+  built in. The statement list is the CoA core's: on an update, compare it with `PlayerbotsDatabase.{h,cpp}` there.
+  A file that uses `PlayerbotsDatabase` includes `PlayerbotsDatabase.h`.
+- **Script hooks** (`src/Script/Playerbots.cpp`): the CoA core has a `PlayerbotScript`; here they are FTA's player,
+  server, session, map, global and world hooks.
+- **Bot login**: query holders run from `PlayerbotHolder::UpdatePendingLogins` (world thread). A bot session is a session
+  without a socket (`WorldSession::IsBot`).
+- **CoA realm modes FTA does not have**: `CoaWildcard.cpp` and `CoaReborn.cpp` are upstream's behind `__has_include`,
+  with neutral answers at their end; `src/Ai/Coa/CoaCoreGaps.h` holds the small ones (Bloodforged items, item scaling,
+  release stages, 1v1 arena). No rulesets (High Risk), Manastorm, rated solo arena, seasonal battlegrounds.
+- **Bot looks**: FTA's `CharSections` fields; facial hair comes from `CharacterFacialHairStyles.dbc`.
+- **Moved spells**: FTA's ids win over CoA's, so 2,659 CoA spells have a new id (COA-classes-FTA,
+  `docs/spell-id-remap.tsv`). Rotations name spells, not ids, so only a few C++ constants changed. On an update check
+  every new number against that list. **Creature entries were not moved**: `coa summon missing::500941` is a creature
+  and stays, although spell 500941 moved. Talent entry ids (`CoaLevelBuildData.h`) and item ids did not move either.
+- **Races**: random bots use FTA's added races (`CoACustomRaces.BotsEnable = 1`), both genders. A race can be tuned
+  with `AiPlayerbot.BotRace.<id>` lines.
+- **Defaults**: auction house bot off (FTA runs mod-auctionator; only one may run), zone channel 1, world channel
+  `World`. Unchanged: level cap of random bots 60, 500 bots, CoA classes only, AI chat (CoaMind) off.
+- Not ported: item origin notes for master loot and mail, fall damage before absorbs.
+- Dungeon Clear (`mod-dungeon-clear`) is a separate optional module; without it the log says so at startup.
+
+## Checks
+
+- Rule tests, without a server: compile each `tests/*.cpp` alone with every folder of `src` as include path, C++20.
+  `coa_economy_conf_defaults` needs `ulimit -s unlimited` on Linux; `coa_mind_net` needs a fake chat server.
+- After changing a `AiPlayerbot.CoaEconomy.*` or `AuctionHouseBot.*` default: `python3 apps/coa_economy/gen_conf_defaults.py`.
+- SQL: `data/sql/playerbots/{base,updates,custom}` was applied on an empty database and on one made by
+  mod-playerbots-FTA (MariaDB): both give the same 2,257 rotation rules in 72 rotations.
+- The server applies the playerbots SQL itself when `SourceDirectory` has the module's sources; else run FTA-Build's
+  `tools/apply-playerbots-sql.bat`. World and characters SQL come from that `.bat`.

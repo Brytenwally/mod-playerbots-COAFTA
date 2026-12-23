@@ -5,6 +5,7 @@
  */
 
 #include "PlayerbotRepository.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "AiObjectContext.h"
 
 void PlayerbotRepository::Load(PlayerbotAI* botAI)

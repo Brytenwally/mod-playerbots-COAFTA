@@ -65,10 +65,10 @@ inline bool BaseRaceIsAlliance(std::uint32_t race)
 // The module's own gender list, unchanged from 3.1.3 (CoA Custom races with one usable model, client tests of 15/10).
 inline Gender DefaultGender(std::uint32_t race)
 {
+    // FTA: races 9 to 26 are FTA's own (Goblin 9, Broken 14, Tuskarr 17, Worgen 22 ... Eredar 26), with both genders.
     if (race == 57)
         return Gender::Female;
-    if (race == 15 || race == 17 || race == 18 || (race >= 22 && race <= 26) || race == 32 || race == 50 ||
-        race == 53 || race == 68 || race == 69 || race == 83 || race == 97)
+    if (race == 32 || race == 50 || race == 53 || race == 68 || race == 69 || race == 83 || race == 97)
         return Gender::Male;
     return Gender::Unset;
 }

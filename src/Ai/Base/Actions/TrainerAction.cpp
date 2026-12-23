@@ -24,10 +24,10 @@
 
 namespace
 {
-// A Warcraft Reborn character is served the Reborn rows of a class trainer, as a player is.
+// FTA: a CoA class is served its own class trainer list by any class trainer, as a player is.
 Trainer::Trainer* TrainerOf(Creature* npc, Player* bot)
 {
-    return IsRebornBot(bot) ? Trainer::GetTrainerFor(npc, bot) : sObjectMgr->GetTrainer(npc->GetEntry());
+    return sObjectMgr->GetTrainerFor(npc, bot);
 }
 }  // namespace
 

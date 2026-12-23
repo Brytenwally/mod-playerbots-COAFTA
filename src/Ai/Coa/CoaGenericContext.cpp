@@ -789,7 +789,7 @@ bool CoaCanCastTrigger::CanCastNow()
 // 3 seconds: its Life Force decides, and two raises in a row are wanted.
 bool CoaCanCastTrigger::CoaSummonAnswerUsable(uint32 spellId)
 {
-    constexpr uint32 DECONSTRUCT_SENTRY_TURRET = 500470;
+    constexpr uint32 DECONSTRUCT_SENTRY_TURRET = 691885;  // FTA id, CoA 500470
 
     uint32 const now = getMSTime();
     CoaSummonMemory::Answer answer;

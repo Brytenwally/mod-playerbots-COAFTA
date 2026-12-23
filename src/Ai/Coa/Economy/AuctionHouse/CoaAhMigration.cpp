@@ -18,6 +18,7 @@
 #include "CoaEconomyDb.h"
 #include "Config.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Log.h"
 #include "ScriptMgr.h"
 #include "StringConvert.h"

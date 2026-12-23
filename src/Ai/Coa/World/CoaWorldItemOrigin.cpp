@@ -342,11 +342,11 @@ class CoaWorldItemOriginPlayer : public PlayerScript
 public:
     CoaWorldItemOriginPlayer()
         : PlayerScript("CoaWorldItemOriginPlayer", { PLAYERHOOK_ON_EQUIP, PLAYERHOOK_ON_LOOT_ITEM,
-                                                     PLAYERHOOK_ON_GROUP_ROLL_REWARD_ITEM, PLAYERHOOK_ON_MASTER_LOOT_ITEM,
+                                                     PLAYERHOOK_ON_GROUP_ROLL_REWARD_ITEM,
                                                      PLAYERHOOK_ON_QUEST_REWARD_ITEM,
                                                      PLAYERHOOK_ON_AFTER_STORE_OR_EQUIP_NEW_ITEM,
                                                      PLAYERHOOK_ON_CREATE_ITEM, PLAYERHOOK_ON_SPELL_CAST,
-                                                     PLAYERHOOK_ON_STORE_NEW_ITEM, PLAYERHOOK_CAN_TAKE_MAIL_ITEM,
+                                                     PLAYERHOOK_ON_STORE_NEW_ITEM,
                                                      PLAYERHOOK_CAN_SET_TRADE_ITEM })
     {
     }
@@ -372,16 +372,6 @@ public:
         ObjectGuid const source = loot ? loot->sourceWorldObjectGUID : ObjectGuid::Empty;
         std::lock_guard<std::mutex> guard(lock);
         NoteLocked(item->GetGUID().GetCounter(), LootSourceOf(player), source.IsCreature() ? source.GetEntry() : 0);
-    }
-
-    void OnPlayerMasterLootItem(Player* player, Item* item, uint32 /*count*/, ObjectGuid lootguid) override
-    {
-        if (item && Wanted(item->GetTemplate()))
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            NoteLocked(item->GetGUID().GetCounter(), LootSourceOf(player),
-                       lootguid.IsCreature() ? lootguid.GetEntry() : 0);
-        }
     }
 
     void OnPlayerQuestRewardItem(Player* /*player*/, Item* item, uint32 /*count*/) override
@@ -432,17 +422,7 @@ public:
         NoteIfNoneLocked(item->GetGUID().GetCounter(), "start", 0);
     }
 
-    // A piece taken from a mail: "mail" (the sender in detail) unless the mail brought its origin (an auction won, a
-    // craft order). Checked before it is taken: a piece left in the mail keeps its note until taken.
-    bool OnPlayerCanTakeMailItem(Player* /*player*/, Item* item) override
-    {
-        if (item && Wanted(item->GetTemplate()))
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            NoteIfNoneLocked(item->GetGUID().GetCounter(), "mail", 0);
-        }
-        return true;
-    }
+    // FTA: the core has no hook for master loot nor for taking a mail item, so those two origins stay unknown.
 
     // A piece put in a trade window: "trade" if another wears it afterwards (a trade cancelled: its owner wears it
     // again, the hand-over is dropped).

@@ -5,7 +5,8 @@
  */
 
 #include "RandomItemMgr.h"
-#include "AscensionBloodforging.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
+#include "CoaCoreGaps.h"
 #include "CoaGearRules.h"
 #include "CoaSpecialization.h"
 #include "Config.h"

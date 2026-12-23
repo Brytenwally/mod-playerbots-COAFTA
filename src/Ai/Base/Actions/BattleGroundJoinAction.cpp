@@ -6,6 +6,7 @@
 
 #include "BattleGroundJoinAction.h"
 #include "ArenaTeam.h"
+#include "CoaCoreGaps.h"
 #include "CoaSpecialization.h"
 #include "ArenaTeamMgr.h"
 #include "ArenaSeasonMgr.h"
@@ -633,6 +634,15 @@ bool BGJoinAction::JoinQueue(uint32 type)
     return true;
 }
 
+// FTA: no rated solo arena queue in the core, so no bot is ever needed there.
+#if !__has_include("AscensionRulesets.h")
+uint32* BGJoinAction::RatedSoloNeed(BattlegroundQueueTypeId /*queueTypeId*/, BattlegroundBracketId /*bracketId*/)
+{
+    return nullptr;
+}
+
+bool BGJoinAction::JoinRatedSolo(BattlegroundQueueTypeId /*queueTypeId*/) { return false; }
+#else
 uint32* BGJoinAction::RatedSoloNeed(BattlegroundQueueTypeId queueTypeId, BattlegroundBracketId bracketId)
 {
     if (!sPlayerbotAIConfig.coaRatedSoloQueue || !sRandomPlayerbotMgr.IsRandomBot(bot) || bot->GetGroup() ||
@@ -706,6 +716,7 @@ bool BGJoinAction::JoinRatedSolo(BattlegroundQueueTypeId queueTypeId)
     botAI->CoaCheckGearSoon();
     return true;
 }
+#endif
 
 // Not sure if this has ever worked, but it should be similar to BGJoinAction::shouldJoinBg
 bool FreeBGJoinAction::shouldJoinBg(BattlegroundQueueTypeId queueTypeId, BattlegroundBracketId bracketId)

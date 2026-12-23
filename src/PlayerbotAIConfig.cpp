@@ -868,7 +868,7 @@ bool PlayerbotAIConfig::Initialize()
     LoadList<std::vector<uint32>>(
         sConfigMgr->GetOption<std::string>("AiPlayerbot.CrashingBotRaces", "32,72,77,97", false),
         excludedBotRaces);
-    customRacesForBots = sConfigMgr->GetOption<bool>("CoACustomRaces.BotsEnable", false, false);
+    customRacesForBots = sConfigMgr->GetOption<bool>("CoACustomRaces.BotsEnable", true, false);  // FTA: on, its races are part of the server
     // How bots use each race, written by the server for the races it adds (AiPlayerbot.BotRace.<id>, CoaBotRaces.h).
     CoaBotRaces::Load();
     coaSpecRotations = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaSpecRotations", true);

@@ -12,6 +12,7 @@
 #include "CoaStarterWeaponRules.h"
 #include "CoaWorldItemOrigin.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Item.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"

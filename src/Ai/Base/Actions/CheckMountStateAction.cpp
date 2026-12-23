@@ -5,6 +5,7 @@
  */
 
 #include "CheckMountStateAction.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 
 #include <algorithm>
 #include "CoaWildcard.h"

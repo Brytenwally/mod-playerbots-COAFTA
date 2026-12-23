@@ -28,6 +28,7 @@
 #include "Config.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
+#include "PlayerbotsDatabase.h"  // FTA: the module owns this database
 #include "Group.h"
 #include "Guild.h"
 #include "GuildMgr.h"
