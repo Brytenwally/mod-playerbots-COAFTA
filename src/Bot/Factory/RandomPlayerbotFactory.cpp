@@ -6,6 +6,8 @@
 
 #include "CoaPopulationRules.h"
 #include "RandomPlayerbotFactory.h"
+
+#include "CoaBotPool.h"
 #include "AccountMgr.h"
 #include "ArenaTeamMgr.h"
 #include "CharacterCache.h"
@@ -401,9 +403,11 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
 {
     // Reset account types if features are disabled
     // Reset is done here to precede needed accounts calculations
-    if (sPlayerbotAIConfig.maxRandomBots == 0 || sPlayerbotAIConfig.addClassAccountPoolSize == 0)
+    // The bot pool keeps its accounts with no bot online too.
+    bool const noRndBots = sPlayerbotAIConfig.maxRandomBots == 0 && !CoaBotPool::Enabled();
+    if (noRndBots || sPlayerbotAIConfig.addClassAccountPoolSize == 0)
     {
-        if (sPlayerbotAIConfig.maxRandomBots == 0)
+        if (noRndBots)
         {
             PlayerbotsDatabase.Execute("UPDATE playerbots_account_type SET account_type = 0 WHERE account_type = 1");
             LOG_INFO("playerbots", "MaxRandomBots set to 0, any RNDbot accounts (type 1) will be unassigned (type 0)");
@@ -418,7 +422,7 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
         for (int waited = 0; waited < 1000; waited += 50)
         {
             QueryResult res = PlayerbotsDatabase.Query("SELECT COUNT(*) FROM playerbots_account_type WHERE account_type IN ({}, {})",
-                sPlayerbotAIConfig.maxRandomBots == 0 ? 1 : -1,
+                noRndBots ? 1 : -1,
                 sPlayerbotAIConfig.addClassAccountPoolSize == 0 ? 2 : -1);
 
             if (!res || res->Fetch()[0].Get<uint64>() == 0)
@@ -480,7 +484,7 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
 
     // Calculate number of accounts needed for RNDbots
     // Result is rounded up for maxBots not cleanly divisible by the divisor
-    uint32 neededRndBotAccounts = (maxBots + divisor - 1) / divisor;
+    uint32 neededRndBotAccounts = std::max(uint32((maxBots + divisor - 1) / divisor), CoaPoolAccounts());
     uint32 neededAddClassAccounts = sPlayerbotAIConfig.addClassAccountPoolSize;
 
     // Start with existing total
@@ -536,6 +540,24 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
             sPlayerbotAIConfig.randomBotAccountCount, calculatedTotal);
 
     return calculatedTotal;
+}
+
+uint32 RandomPlayerbotFactory::CoaPoolAccounts()
+{
+    if (!CoaBotPool::Enabled())
+        return 0;
+    // The classes CreateRandomBots gives an empty account.
+    uint32 perAccount = 0;
+    if (IsWildcardRealm() || IsRebornRealm())
+        perAccount = 9;
+    else
+        for (uint8 cls = CLASS_WARRIOR; cls < MAX_CLASSES; ++cls)
+            if (((1 << (cls - 1)) & CLASSMASK_ALL_PLAYABLE) && sChrClassesStore.LookupEntry(cls) &&
+                !(cls <= 32 && ((1u << (cls - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK))) &&
+                (!sPlayerbotAIConfig.coaClassesOnly || IsAscensionClass(cls)))
+                ++perAccount;
+    perAccount = std::max<uint32>(perAccount, 1);
+    return (CoaBotPool::Size() + perAccount - 1) / perAccount;
 }
 
 uint32 RandomPlayerbotFactory::CalculateAvailableCharsPerAccount()

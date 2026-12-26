@@ -8,6 +8,7 @@
 #include "CoaSpecialization.h"
 #include "CoaBotRaces.h"
 #include "CoaBotControlRules.h"
+#include "CoaBotPool.h"
 #include "BroadcastHelper.h"
 #include "ChannelMgr.h"
 #include "CharacterCache.h"
@@ -692,11 +693,12 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     uint32 accountId = bot->GetSession()->GetAccountId();
     bool isRandomAccount = sPlayerbotAIConfig.IsInRandomAccountList(accountId);
 
-    if (isRandomAccount && sPlayerbotAIConfig.randomBotFixedLevel)
+    bool const fixedLevel = sPlayerbotAIConfig.randomBotFixedLevel || CoaBotPool::KeepsLevel(bot);
+    if (isRandomAccount && fixedLevel)
     {
         bot->SetPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
     }
-    else if (isRandomAccount && !sPlayerbotAIConfig.randomBotFixedLevel)
+    else if (isRandomAccount && !fixedLevel)
     {
         bot->RemovePlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
     }

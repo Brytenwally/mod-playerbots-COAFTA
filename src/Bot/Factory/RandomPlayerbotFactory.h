@@ -56,6 +56,8 @@ public:
     static std::string const CreateRandomGuildName();
     static uint32 CalculateTotalAccountCount();
     static uint32 CalculateAvailableCharsPerAccount();
+    // The accounts the bot pool (AiPlayerbot.BotPool.Size) takes, one character of each class a bot may have on each.
+    static uint32 CoaPoolAccounts();
 
     // Arena team management
     static void AssignBotToArenaTeam(Player* bot);

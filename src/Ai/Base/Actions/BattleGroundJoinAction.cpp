@@ -23,6 +23,7 @@
 #include "PositionValue.h"
 #include "RandomPlayerbotFactory.h"
 #include "ScriptMgr.h"
+#include "CoaBotPool.h"
 
 namespace
 {
@@ -355,7 +356,7 @@ bool BGJoinAction::shouldJoinBg(BattlegroundQueueTypeId queueTypeId, Battlegroun
 // the sides of a Warsong Gulch still started up to 11 levels apart.
 bool BGJoinAction::LevelUnbalances(BattlegroundQueueTypeId queueTypeId, BattlegroundBracketId bracketId)
 {
-    if (sPlayerbotAIConfig.coaBgLevelBalanceChance >= 100)
+    if (sPlayerbotAIConfig.coaBgLevelBalanceChance >= 100 || CoaBotPool::IsCalled(bot->GetGUID().GetCounter()))
         return false;
     uint32 const now = getMSTime();
     auto const refused = levelRefusedAt.find(queueTypeId);
@@ -397,8 +398,10 @@ bool BGJoinAction::isUseful()
     if (bot->InBattlegroundQueue())
         return false;
 
-    // do not try right after login (in-game time is the game time in milliseconds at login)
-    if (getMSTimeDiff(bot->GetInGameTime(), GameTime::GetGameTimeMS().count()) < BG_JOIN_LOGIN_DELAY_MS)
+    // do not try right after login (in-game time is the game time in milliseconds at login), unless the bot pool
+    // logged it in for this queue
+    if (!CoaBotPool::IsCalled(bot->GetGUID().GetCounter()) &&
+        getMSTimeDiff(bot->GetInGameTime(), GameTime::GetGameTimeMS().count()) < BG_JOIN_LOGIN_DELAY_MS)
         return false;
 
     // check level

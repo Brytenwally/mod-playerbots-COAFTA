@@ -8,8 +8,10 @@
 #define PLAYERBOTS_LFGACTIONS_H
 
 #include "InventoryAction.h"
+#include "SharedDefines.h"
 
 class PlayerbotAI;
+struct LFGDungeonEntry;
 
 class LfgJoinAction : public InventoryAction
 {
@@ -21,6 +23,10 @@ public:
 
     // The role the bot queues as (PLAYER_ROLE_*); also read by the "lfg role wanted" trigger.
     uint32 GetRoles();
+    static uint32 RolesOf(Player* bot);
+    // Whether a bot of this team and level may queue for the dungeon, by its range, its entrance and the levels of
+    // the players waiting for it.
+    static bool LevelFits(TeamId team, uint32 level, LFGDungeonEntry const* dungeon);
 
 protected:
     bool JoinLFG();

@@ -123,6 +123,9 @@ uint8 GetCoaPrimaryStats(Player const* player);
 // player picks one in the client. Returns true when a specialization was just chosen.
 bool EnsureCoaSpecialization(Player* bot);
 
+// The roles the class can fill, one bit per CoaRole (1 << role). A class of the original game: damage only.
+uint8 CoaClassRoleMask(uint8 classId);
+
 // Spends a random bot's Character Advancement points the way a player of its specialization
 // would: one ability essence at every even level from 10 (class tree), one talent essence at every
 // odd level from 11 (specialization tree), in the order of the ascensionsidekick.com level build.

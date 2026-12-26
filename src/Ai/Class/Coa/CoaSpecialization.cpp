@@ -5,6 +5,7 @@
  */
 
 #include "CoaSpecialization.h"
+#include "CoaBotPool.h"
 #include "CoaFinderLevelRules.h"
 #include "CoaMainTankRules.h"
 #include "CoaLfgChatRules.h"
@@ -354,6 +355,19 @@ static uint32 Hash(uint32 value, uint32 salt)
     return uint32((x ^ (x >> 31)) & 0xFFFFFFFFu);
 }
 
+uint8 CoaClassRoleMask(uint8 classId)
+{
+    uint8 mask = 0;
+    if (IsAscensionCustomClassId(classId))
+    {
+        std::array<std::vector<uint32>, 3> const byRole = SpecializationsByRole(classId);
+        for (uint8 role = 0; role < 3; ++role)
+            if (!byRole[role].empty())
+                mask |= 1 << role;
+    }
+    return mask ? mask : 1 << uint8(CoaRole::Dps);
+}
+
 bool EnsureCoaSpecialization(Player* bot)
 {
     if (!bot || !IsAscensionCustomClassId(bot->getClass()) || bot->GetLevel() < SpecializationLevel)
@@ -414,6 +428,10 @@ bool EnsureCoaSpecialization(Player* bot)
         }
         roll -= shares[role];
     }
+
+    // A bot of the pool has its role from its place there.
+    if (int32 const place = CoaBotPool::RoleOf(bot->GetGUID().GetCounter()); place >= 0 && !byRole[place].empty())
+        chosenRole = uint8(place);
 
     std::vector<uint32> const& candidates = byRole[chosenRole];
     if (candidates.empty())

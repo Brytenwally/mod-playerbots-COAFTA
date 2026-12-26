@@ -5,6 +5,7 @@
  */
 
 #include "LfgActions.h"
+#include "CoaBotPool.h"
 #include "CoaLfgRules.h"
 #include "CoaWorldLfgLevelRules.h"
 #include "AiFactory.h"
@@ -26,7 +27,9 @@ using namespace lfg;
 
 bool LfgJoinAction::Execute(Event /*event*/) { return JoinLFG(); }
 
-uint32 LfgJoinAction::GetRoles()
+uint32 LfgJoinAction::GetRoles() { return RolesOf(bot); }
+
+uint32 LfgJoinAction::RolesOf(Player* bot)
 {
     // Conquest of Azeroth classes have no talent tabs: their role comes from the specialization.
     if (IsCoaBot(bot))
@@ -57,6 +60,9 @@ uint32 LfgJoinAction::GetRoles()
 
     if (!RandomPlayerbotMgr::instance().IsRandomBot(bot))
     {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (!botAI)
+            return PLAYER_ROLE_DAMAGE;
         if (botAI->IsTank(bot))
             return PLAYER_ROLE_TANK;
         if (botAI->IsHeal(bot))
@@ -117,6 +123,23 @@ uint32 LfgJoinAction::GetRoles()
     return PLAYER_ROLE_DAMAGE;
 }
 
+bool LfgJoinAction::LevelFits(TeamId team, uint32 level, LFGDungeonEntry const* dungeon)
+{
+    if (!CoaWorldLfgLevelRules::BotLevelFits(level, dungeon->MinLevel, dungeon->MaxLevel,
+                                             dungeon->TypeID == LFG_TYPE_DUNGEON,
+                                             RandomPlayerbotMgr::instance().NearLfgPlayerLevels(team, dungeon->ID, level)))
+        return false;
+
+    // The finder range comes from the DBC, the entrance checks dungeon_access_template: a bot below
+    // that level was offered, could never zone in, and kept being revived and sent back.
+    if (dungeon->TypeID != LFG_TYPE_RANDOM)
+        if (DungeonProgressionRequirements const* access =
+                sObjectMgr->GetAccessRequirement(dungeon->MapID, Difficulty(dungeon->Difficulty)))
+            if ((access->levelMin && level < access->levelMin) || (access->levelMax && level > access->levelMax))
+                return false;
+    return true;
+}
+
 bool LfgJoinAction::JoinLFG()
 {
     // check if already in lfg
@@ -153,20 +176,8 @@ bool LfgJoinAction::JoinLFG()
                            dungeon->Difficulty != DUNGEON_DIFFICULTY_NORMAL))
             continue;
 
-        auto const& botLevel = bot->GetLevel();
-
-        if (!CoaWorldLfgLevelRules::BotLevelFits(
-                botLevel, dungeon->MinLevel, dungeon->MaxLevel, dungeon->TypeID == LFG_TYPE_DUNGEON,
-                RandomPlayerbotMgr::instance().NearLfgPlayerLevels(bot->GetTeamId(), dungeon->ID, botLevel)))
+        if (!LevelFits(bot->GetTeamId(), bot->GetLevel(), dungeon))
             continue;
-
-        // The finder range comes from the DBC, the entrance checks dungeon_access_template: a bot below
-        // that level was offered, could never zone in, and kept being revived and sent back.
-        if (dungeon->TypeID != LFG_TYPE_RANDOM)
-            if (DungeonProgressionRequirements const* access =
-                    sObjectMgr->GetAccessRequirement(dungeon->MapID, Difficulty(dungeon->Difficulty)))
-                if ((access->levelMin && botLevel < access->levelMin) || (access->levelMax && botLevel > access->levelMax))
-                    continue;
 
         selected.push_back(dungeon->ID);
     }
@@ -204,7 +215,8 @@ bool LfgJoinAction::JoinLFG()
     // tanks and healers get the seats; a few still come to fill the damage slots. Not on a Wildcard
     // realm: there players waited for damage dealers with tanks and healers plentiful.
     if (roleMask == PLAYER_ROLE_DAMAGE && !IsWildcardRealm() && RandomPlayerbotMgr::instance().IsRandomBot(bot) &&
-        RandomPlayerbotMgr::instance().LfgNeedTankOrHeal[bot->GetTeamId()] && urand(0, 99) >= 20)
+        RandomPlayerbotMgr::instance().LfgNeedTankOrHeal[bot->GetTeamId()] &&
+        !CoaBotPool::IsCalled(bot->GetGUID().GetCounter()) && urand(0, 99) >= 20)
         return false;
 
     bool many = list.size() > 1;

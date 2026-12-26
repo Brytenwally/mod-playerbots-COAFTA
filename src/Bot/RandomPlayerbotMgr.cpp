@@ -6,6 +6,7 @@
 
 #include "CoaPopulationRules.h"
 #include "CoaBotUpkeep.h"
+#include "CoaBotPool.h"
 #include "CoaFarMapRules.h"
 #include "CoaLevelupTeleportRules.h"
 #include "Config.h"
@@ -671,7 +672,7 @@ void RandomPlayerbotMgr::AssignAccountTypes()
 
     // Calculate needed RNDbot accounts
     uint32 neededRndBotAccounts = 0;
-    if (sPlayerbotAIConfig.maxRandomBots > 0)
+    if (sPlayerbotAIConfig.maxRandomBots > 0 || CoaBotPool::Enabled())
     {
         int divisor = RandomPlayerbotFactory::CalculateAvailableCharsPerAccount();
         // Take periodic online-offline into account (CoaPeriodicBotTotal: rounded up)
@@ -680,7 +681,8 @@ void RandomPlayerbotMgr::AssignAccountTypes()
                                               sPlayerbotAIConfig.periodicOnlineOfflineRatio));
 
         // Calculate base accounts needed for RNDbots, ensuring round up for maxBots not cleanly divisible by the divisor
-        neededRndBotAccounts = (maxBots + divisor - 1) / divisor;
+        neededRndBotAccounts = std::max(uint32((maxBots + divisor - 1) / divisor),
+                                        RandomPlayerbotFactory::CoaPoolAccounts());
     }
 
     // Count existing assigned accounts
@@ -754,6 +756,7 @@ void RandomPlayerbotMgr::AssignAccountTypes()
              rndBotTypeAccounts.size(), addClassTypeAccounts.size(),
              currentAssignments.size() - rndBotTypeAccounts.size() - addClassTypeAccounts.size());
     CoaHomeOfflineFromOutland(rndBotTypeAccounts);  // CoA 3.2.2
+    CoaBotPool::RequestLoad();
 }
 
 bool RandomPlayerbotMgr::IsAccountType(uint32 accountId, uint8 accountType)
@@ -1954,6 +1957,48 @@ void RandomPlayerbotMgr::CoaRetireBot(uint32 bot)
 }
 // --- end CoA World ---
 
+bool RandomPlayerbotMgr::CoaLoginNow(uint32 bot)
+{
+    ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(bot);
+    if (currentBots.contains(bot) || GetPlayerBot(guid))
+        return false;
+
+    uint32 stay = sPlayerbotAIConfig.enablePeriodicOnlineOffline
+                      ? urand(sPlayerbotAIConfig.minRandomBotInWorldTime, sPlayerbotAIConfig.maxRandomBotInWorldTime)
+                      : sPlayerbotAIConfig.permanentlyInWorldTime;
+    // No rebuild and no trip to a place of its level while it waits in the queue it is called for.
+    if (!GetEventValue(bot, "randomize"))
+        ScheduleRandomize(bot, urand(20, 40) * MINUTE);
+    if (!GetEventValue(bot, "teleport"))
+        ScheduleTeleport(bot, urand(10, 15) * MINUTE);
+    SetEventValue(bot, "add", 1, std::max<uint32>(stay, 2 * HOUR));
+    SetEventValue(bot, "logout", 0, 0);
+    currentBots.insert(bot);
+    AddPlayerBot(guid, 0);
+    return true;
+}
+
+void RandomPlayerbotMgr::CoaLogoutNow(uint32 bot, uint32 awaySeconds)
+{
+    SetEventValue(bot, "add", 0, 0);
+    if (awaySeconds)
+        SetEventValue(bot, "logout", 1, awaySeconds);
+    currentBots.erase(bot);
+    LogoutPlayerBot(ObjectGuid::Create<HighGuid::Player>(bot));
+}
+
+void RandomPlayerbotMgr::CoaBuildPoolBot(Player* bot)
+{
+    uint32 const id = bot->GetGUID().GetCounter();
+    if (bot->IsMounted())
+        bot->Dismount();
+    RandomizeFirst(bot);
+    ScheduleRandomize(id, urand(sPlayerbotAIConfig.minRandomBotRandomizeTime, sPlayerbotAIConfig.maxRandomBotRandomizeTime));
+    if (!CoaBotPool::BuildsInPlace(id))
+        ScheduleTeleport(id, urand(sPlayerbotAIConfig.minRandomBotTeleportInterval,
+                                   sPlayerbotAIConfig.maxRandomBotTeleportInterval));
+}
+
 bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
 {
     // --- CoA World (CoA Monde session) ---
@@ -2188,7 +2233,7 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
     // CoA: on a new install every new bot starts at level 1 in the same few starting areas, and those waiting on
     // the respawn of a "kill 8" quest mob stood by the quest giver for good (Blood Elves at Deathknell, 07/10). A
     // low level bot on its own that earns no experience for 10 minutes goes to another grinding spot of its level.
-    if (bot->GetLevel() <= 10 && !bot->GetGroup() && !bot->IsInCombat())
+    if (bot->GetLevel() <= 10 && !bot->GetGroup() && !bot->IsInCombat() && !bot->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN))
     {
         uint32 const progress = bot->GetLevel() * 1000000 + bot->GetUInt32Value(PLAYER_XP) + 1;
         uint32 const now = uint32(time(nullptr));
@@ -3184,6 +3229,14 @@ void RandomPlayerbotMgr::Randomize(Player* bot)
     if (bot->InBattleground())
         return;
 
+    // A bot of the pool keeps its level and role: renewed, never started over.
+    if (CoaBotPool::IsBuilt(bot->GetGUID().GetCounter()))
+    {
+        PlayerbotFactory factory(bot, bot->GetLevel());
+        factory.Randomize(true);
+        return;
+    }
+
     // A bot below level 3 is rebuilt from scratch, which rolls its level again
     // inside the configured range. When that range tops out below 3 the roll can
     // only return the bot to where it started, so a level 1 population could never
@@ -3295,6 +3348,9 @@ void RandomPlayerbotMgr::RandomizeFirst(Player* bot)
                                                       : sPlayerbotAIConfig.randombotStartingLevel;
     }
 
+    if (uint8 const place = CoaBotPool::LevelOf(bot->GetGUID().GetCounter()))
+        level = place;
+
     // Self-found: a new bot stays at the level it was made at, an older one at the level it earned.
     // CoA Live launch of a new realm (AiPlayerbot.CoaFreshStart.Enable): every bot, whatever the roll (no 60 on day one).
     if (PlayerbotFactory::SelfFoundAt(level) || PlayerbotFactory::IsSelfFoundBot(bot) ||
@@ -3331,7 +3387,8 @@ void RandomPlayerbotMgr::RandomizeFirst(Player* bot)
     if (pmo)
         pmo->finish();
 
-    RandomTeleportForLevel(bot);
+    if (!CoaBotPool::BuildsInPlace(bot->GetGUID().GetCounter()))
+        RandomTeleportForLevel(bot);
 }
 
 void RandomPlayerbotMgr::RandomizeMin(Player* bot)
@@ -3856,6 +3913,16 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* handler, cha
     {
         sRandomPlayerbotMgr.PrintStats();
         // activatePrintStatsThread();
+        return true;
+    }
+
+    if (cmd == "pool")
+    {
+        for (std::string const& line : CoaBotPool::Status())
+        {
+            handler->PSendSysMessage("{}", line);
+            LOG_INFO("playerbots", "{}", line);
+        }
         return true;
     }
 
@@ -4406,6 +4473,7 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
     // 07/10): a low level random bot in Outland's map goes to its race's start.
     CoaHomeFromOutland(bot);  // CoA 3.2.2
     CoaRidingAtLogin(bot);    // CoA 3.2.2
+    CoaBotPool::OnBotLogin(bot);
 
     // A bot made before MaxPlayerLevel or RandomBotMaxLevel was lowered kept its level, since Randomize only
     // rebuilds a bot at the level it has: bring it down to the cap, gear, talents and spells redone.
@@ -4501,7 +4569,7 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
         LOG_INFO("playerbots", "{} (level {}): {} spell ranks above its level removed", bot->GetName(),
                  uint32(bot->GetLevel()), dropped);
 
-    if (sPlayerbotAIConfig.randomBotFixedLevel)
+    if (sPlayerbotAIConfig.randomBotFixedLevel || CoaBotPool::KeepsLevel(bot))
     {
         bot->SetPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
     }

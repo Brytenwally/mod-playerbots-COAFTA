@@ -9,6 +9,7 @@
  */
 
 #include "RandomBotLevelMgr.h"
+#include "CoaBotPool.h"
 #include "CoaMoveAudit.h"
 #include "ArenaTeamMgr.h"
 #include "CharacterCache.h"
@@ -1071,8 +1072,9 @@ void RandomBotLevelMgr::RunResetPlayedTimeCheck()
 
 void RandomBotLevelMgr::Update(uint32 diff)
 {
-    // Self-found: no level bracket nor level reset moves a bot, it levels by playing only.
-    if (sPlayerbotAIConfig.coaSelfFound)
+    // Self-found: no level bracket nor level reset moves a bot, it levels by playing only. Nor one of the bot pool,
+    // spread over the levels already.
+    if (sPlayerbotAIConfig.coaSelfFound || CoaBotPool::Enabled())
         return;
 
     if (sPlayerbotAIConfig.levelBracketsEnabled)
@@ -1107,7 +1109,7 @@ void RandomBotLevelMgr::Update(uint32 diff)
 
 void RandomBotLevelMgr::OnBotLogin(Player* player)
 {
-    if (sPlayerbotAIConfig.coaSelfFound)
+    if (sPlayerbotAIConfig.coaSelfFound || CoaBotPool::Enabled())
         return;
 
     if (!sRandomPlayerbotMgr.IsRandomBot(player))
@@ -1166,7 +1168,7 @@ void RandomBotLevelMgr::OnBotLogin(Player* player)
 
 void RandomBotLevelMgr::OnBotLevelChanged(Player* player, uint8 oldLevel)
 {
-    if (sPlayerbotAIConfig.coaSelfFound)
+    if (sPlayerbotAIConfig.coaSelfFound || CoaBotPool::Enabled())
         return;
 
     if (!sRandomPlayerbotMgr.IsRandomBot(player))

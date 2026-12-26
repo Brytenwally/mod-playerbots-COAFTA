@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "CoaBotPool.h"
 #include "CoaBotMute.h"
 #include "CoaFormulas.h"
 #include "CoaStarterWeapon.h"
@@ -833,6 +834,7 @@ public:
         PlayerbotHolder::UpdatePendingLogins();  // FTA: the logins whose database answer is in
         sRandomPlayerbotMgr.UpdateSessions();    // Per-bot updates only
         PlayerbotWorldThreadProcessor::instance().Update(diff);
+        CoaBotPool::Update(diff);            // before the random bots: their places first
         sRandomPlayerbotMgr.UpdateAI(diff);  // World thread only
         sRandomPlayerbotMgr.CoaReleaseOrphanGroups();
         CoaRegroupUpdate();  // raid check after ".playerbots coa raid" (RC11c), world thread

@@ -1033,6 +1033,35 @@ AiPlayerbot.PeriodicOnlineOfflineRatio = 1.5
 AiPlayerbot.OnlineSelection.FollowPlayerLevels = 0
 AiPlayerbot.OnlineSelection.LevelWindow = 5
 
+# The bot pool: a fixed cast of random bots, far more than are online, kept offline until they are needed. Each bot
+# has a level and a role of its own, given once: as many bots in each level bracket (1-9, 10-19, ... and the top
+# level by itself, between RandomBotMinLevel and RandomBotMaxLevel), the same for both factions. The server creates
+# the missing characters at its next start, then builds them by itself (level, specialization, gear), a few at a time.
+# The MaxRandomBots bots online are drawn from the pool. ".playerbots rndbot pool" shows its state.
+# Replaces the level brackets and level resets below. Not for self-found or fresh start realms.
+# Offline bots cost no memory, only disk space in the characters database.
+#    Size:           bots in the pool, rounded up to whole accounts. Default: 0 (off)
+#    TankPercent, HealerPercent: their share, the rest deal damage. Default: 20, 20
+#                    Changing them, or the level range, gives every bot a new place.
+#    KeepLevels:     1: a bot of the pool earns no experience, except in the party of a real player. Default: 1
+#    BuildPerMinute: bots built per minute while the usual ones are online (0: only when they log in). Default: 30
+AiPlayerbot.BotPool.Size = 0
+AiPlayerbot.BotPool.TankPercent = 20
+AiPlayerbot.BotPool.HealerPercent = 20
+AiPlayerbot.BotPool.KeepLevels = 1
+AiPlayerbot.BotPool.BuildPerMinute = 30
+
+# When a real player queues in the dungeon finder or for a battleground, the bots online that fit join, and those
+# still missing (role, level, faction) log in from the pool. For each, an idle bot away from the players logs out:
+# the number online stays the same. Arenas and raids are not covered. Needs RandomBotJoinLfg, RandomBotJoinBG.
+#    OnDemand:                    Default: 1 (used with BotPool.Size above 0)
+#    OnDemand.ExtraBots:          bots that may log in above MaxRandomBots before others have to leave; they log out
+#                                 again once no queue needs them. Default: 0
+#    OnDemand.FillBattlegrounds:  1: full teams, 0: only the players a battleground needs to start. Default: 1
+AiPlayerbot.BotPool.OnDemand = 1
+AiPlayerbot.BotPool.OnDemand.ExtraBots = 0
+AiPlayerbot.BotPool.OnDemand.FillBattlegrounds = 1
+
 # Percentage ratio of Alliance and Horde randombots
 AiPlayerbot.RandomBotAllianceRatio = 50
 AiPlayerbot.RandomBotHordeRatio = 50

@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "CoaBotPool.h"
 #include "CoaPopulationRules.h"
 #include "PlayerbotAIConfig.h"
 #include "BisListMgr.h"
@@ -1049,6 +1050,7 @@ bool PlayerbotAIConfig::Initialize()
     LoadCoaWorldConfig();
     LoadCoaEconomyConfig();
     LoadCoaCombatConfig();
+    CoaBotPool::LoadConfig();
 
     // Startup check (AiPlayerbot.StartupCheckOnly, or CoA.ValidationMode set by a server's qualification tool): the
     // module loads its data and its contexts, but creates, deletes, renames and logs in no bot, and the world updates

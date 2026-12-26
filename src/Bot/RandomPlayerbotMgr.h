@@ -163,6 +163,13 @@ public:
     bool IsRandomBot(Player* bot);
     // CoA World (CoA Monde session), density: this bot's time in the world ends now.
     void CoaRetireBot(uint32 bot);
+    // The bot pool (CoaBotPool): logs a bot in now, or out now (kept out of the rotation for awaySeconds).
+    bool CoaLoginNow(uint32 bot);
+    void CoaLogoutNow(uint32 bot, uint32 awaySeconds);
+    bool CoaIsCurrentBot(uint32 bot) const { return currentBots.contains(bot); }
+    uint32 CoaCurrentBotCount() const { return uint32(currentBots.size()); }
+    // Builds a bot at the level and role of its place in the pool.
+    void CoaBuildPoolBot(Player* bot);
     // CoA World, population: the accounts AddRandomBots logs in (RNDbot type, not AddClass).
     std::vector<uint32> const& CoaLoginAccounts() const { return rndBotTypeAccounts; }
     bool IsRandomBot(ObjectGuid::LowType bot);
