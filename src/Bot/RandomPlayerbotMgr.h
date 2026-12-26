@@ -233,7 +233,12 @@ public:
     void SetPermanentValue(uint32 guid, std::string const& type, uint32 value, std::string const& data = "");
     bool IsSpecPvp(uint32 bot, uint8 cls);
     // AiPlayerbot.CoaGearByContent: PvP or PvE gear for what the random bot does, at its grouping player's item level.
-    void CoaUpdateGear(Player* bot);
+    // pvp: which gear, instead of what the bot does.
+    void CoaUpdateGear(Player* bot, std::optional<bool> wantPvp = {});
+    // The bots of the pool's arena teams (CoaArenaTeams) have two sets, PvE and PvP: the one not worn lies in their
+    // bank, where nothing sells, equips or destroys it. Prepare makes the PvP set, at the rating's tier.
+    void CoaPrepareArenaGear(Player* bot);
+    void CoaWearArenaGear(Player* bot);
     void Remove(Player* bot);
     ObjectGuid GetBattleMasterGUID(Player* bot, BattlegroundTypeId bgTypeId);
     CreatureData const* GetCreatureDataByEntry(uint32 entry);

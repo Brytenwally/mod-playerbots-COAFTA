@@ -6,6 +6,7 @@
 
 #include "CoaPopulationRules.h"
 #include "CoaBotUpkeep.h"
+#include "CoaArenaTeams.h"
 #include "CoaBotPool.h"
 #include "CoaFarMapRules.h"
 #include "CoaLevelupTeleportRules.h"
@@ -96,6 +97,17 @@ static void CoaSyncBotRulesetPvp(Player* bot);
 static void CoaResetBotPvp(Player* bot);
 void CoaHomeOfflineFromOutland(std::vector<uint32> const& accounts);
 // --- end CoA World ---
+
+namespace
+{
+// Rows of playerbots_random_bots: the gear a bot wears is PvP gear, its item level limit, and that of the other set of
+// an arena team's bot.
+constexpr char const* GEAR_PVP = "coaGearPvp";
+constexpr char const* GEAR_SCORE = "coaGearScore";
+constexpr char const* GEAR_AWAY = "coaGearAway";
+constexpr uint32 GEAR_NONE = 0xFFFF;             // GEAR_SCORE: nothing worn
+constexpr std::size_t GEAR_SET_PIECES = 10;      // fewer in the bank are no set
+}  // namespace
 
 struct GuidClassRaceInfo
 {
@@ -933,7 +945,7 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
 
         for (auto const& charInfo : allCharacters)
         {
-            if (!CoaBotRaces::Allowed(charInfo.rRace))
+            if (!CoaBotRaces::Allowed(charInfo.rRace) || (CoaBotPool::Enabled() && !CoaBotPool::LevelOf(charInfo.guid)))
                 continue;
 
             if (IsAlliance(charInfo.rRace))
@@ -1995,6 +2007,9 @@ void RandomPlayerbotMgr::CoaBuildPoolBot(Player* bot)
     uint32 const id = bot->GetGUID().GetCounter();
     if (bot->IsMounted())
         bot->Dismount();
+    // Its gear is made anew, both sets.
+    for (char const* event : { GEAR_PVP, GEAR_SCORE, GEAR_AWAY })
+        SetEventValue(id, event, 0, 0);
     RandomizeFirst(bot);
     ScheduleRandomize(id, urand(sPlayerbotAIConfig.minRandomBotRandomizeTime, sPlayerbotAIConfig.maxRandomBotRandomizeTime));
     if (!CoaBotPool::BuildsInPlace(id))
@@ -2999,7 +3014,8 @@ void RandomPlayerbotMgr::Init()
 void RandomPlayerbotMgr::KeepArenaCaptainsOnline()
 {
     ArenaCaptainCheckTimer = time(nullptr);
-    if (sPlayerbotAIConfig.deleteRandomBotArenaTeams)
+    // The teams of the bot pool log in when a real team waits for them.
+    if (sPlayerbotAIConfig.deleteRandomBotArenaTeams || CoaBotPool::Enabled())
         return;
 
     std::pair<ArenaType, uint32> const formats[] = {
@@ -3705,7 +3721,7 @@ CachedEvent* RandomPlayerbotMgr::FindEvent(uint32 bot, std::string const& event)
 
 bool RandomPlayerbotMgr::IsSpecPvp(uint32 bot, uint8 cls)
 {
-    if (sPlayerbotAIConfig.coaGearByContent && GetValue(bot, "coaGearPvp"))
+    if (sPlayerbotAIConfig.coaGearByContent && GetValue(bot, GEAR_PVP))
         return true;
     uint32 stored = GetValue(bot, "specNo");
     if (!stored)
@@ -4321,7 +4337,110 @@ void RandomPlayerbotMgr::CoaApplyRuleset(Player* bot)
 }
 #endif
 
-void RandomPlayerbotMgr::CoaUpdateGear(Player* bot)
+namespace
+{
+using PvpTier = std::pair<uint32, uint32>;  // quality, item level
+
+std::array<PvpTier, 5> const& PvpTiers(Player* bot)
+{
+    // The level 60 honor sets: Knight-Lieutenant's (rare 66), Knight-Captain's (rare 68), Lieutenant Commander's
+    // (rare 71), Marshal's (epic 71), Field Marshal's (epic 74) and their Horde counterparts.
+    static std::array<PvpTier, 5> const tiers60 = {{
+        { ITEM_QUALITY_RARE, 66 }, { ITEM_QUALITY_RARE, 68 }, { ITEM_QUALITY_RARE, 71 },
+        { ITEM_QUALITY_EPIC, 71 }, { ITEM_QUALITY_EPIC, 74 } }};
+    // Level 70 (FTA's top level): the rare honor sets (115), then Gladiator's (123), Merciless (136), Vengeful (146)
+    // and Brutal Gladiator's (154 to 159).
+    static std::array<PvpTier, 5> const tiers70 = {{
+        { ITEM_QUALITY_RARE, 115 }, { ITEM_QUALITY_EPIC, 123 }, { ITEM_QUALITY_EPIC, 136 },
+        { ITEM_QUALITY_EPIC, 146 }, { ITEM_QUALITY_EPIC, 159 } }};
+    return bot->GetLevel() >= 70 ? tiers70 : tiers60;
+}
+
+// The tier follows the bot's best arena rating; without a team it is drawn once from the guid.
+PvpTier const& PvpTierOf(Player* bot)
+{
+    uint32 rating = 0;
+    for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
+        if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(bot->GetArenaTeamId(slot)))
+            rating = std::max<uint32>(rating, team->GetRating());
+    return PvpTiers(bot)[rating ? CoaArenaTeamRules::GearTier(rating)
+                                : (bot->GetGUID().GetCounter() * 2654435761u) % 4];
+}
+
+bool IsGearSlot(uint8 slot) { return slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD; }
+
+// The set put away: the armor and weapons in the bank (the guild stock there is materials).
+std::vector<Item*> GearInBank(Player* bot)
+{
+    std::vector<Item*> gear;
+    for (uint8 slot = BANK_SLOT_ITEM_START; slot < BANK_SLOT_ITEM_END; ++slot)
+        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            if ((item->GetTemplate()->Class == ITEM_CLASS_ARMOR || item->GetTemplate()->Class == ITEM_CLASS_WEAPON) &&
+                item->GetTemplate()->InventoryType != INVTYPE_NON_EQUIP)
+                gear.push_back(item);
+    return gear;
+}
+
+// Changes the gear worn for the one in the bank, piece by piece. What fits nowhere is gone, as a set replaced.
+void SwapGearSets(Player* bot)
+{
+    std::vector<Item*> away = GearInBank(bot);
+    std::vector<Item*> worn;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (Item* item = IsGearSlot(slot) ? bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr)
+        {
+            worn.push_back(item);
+            bot->RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
+        }
+    auto const discard = [bot](Item* item)
+    {
+        if (item->IsInWorld())
+        {
+            item->RemoveFromWorld();
+            item->DestroyForPlayer(bot);
+        }
+        item->SetState(ITEM_REMOVED, bot);
+    };
+    for (Item* item : away)
+    {
+        bot->RemoveItem(item->GetBagSlot(), item->GetSlot(), true);
+        uint16 dest = 0;
+        // As at login: a spell being cast is no reason to refuse a piece.
+        if (bot->CanEquipItem(NULL_SLOT, dest, item, false, false) == EQUIP_ERR_OK)
+            bot->EquipItem(dest, item, true);
+        else
+            discard(item);
+    }
+    for (Item* item : worn)
+    {
+        ItemPosCountVec dest;
+        if (bot->CanBankItem(NULL_BAG, NULL_SLOT, dest, item, false) == EQUIP_ERR_OK)
+            bot->BankItem(dest, item, true);
+        else
+            discard(item);
+    }
+}
+}  // namespace
+
+void RandomPlayerbotMgr::CoaPrepareArenaGear(Player* bot)
+{
+    uint32 const id = bot->GetGUID().GetCounter();
+    if (!sPlayerbotAIConfig.coaGearByContent || !CoaArenaTeams::IsMember(id) || GetValue(id, GEAR_PVP))
+        return;
+    if (GearInBank(bot).size() >= GEAR_SET_PIECES && GetValue(id, GEAR_AWAY) >= PvpTierOf(bot).second)
+        return;
+    CoaUpdateGear(bot, true);
+    if (GetValue(id, GEAR_PVP))
+        CoaUpdateGear(bot, false);
+}
+
+void RandomPlayerbotMgr::CoaWearArenaGear(Player* bot)
+{
+    if (sPlayerbotAIConfig.coaGearByContent)
+        CoaUpdateGear(bot, true);
+}
+
+void RandomPlayerbotMgr::CoaUpdateGear(Player* bot, std::optional<bool> wantPvp)
 {
     // Any bot of a random bot account, those the LFG recruits out of the active list included; never a player's own
     // characters.
@@ -4344,20 +4463,10 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot)
 
     // AiPlayerbot.CoaGearHighRiskPvp = 0: a High Risk bot wears PvP gear only in a battleground or an arena, as the
     // others (the test servers' boss bench measures every bot in PvE gear).
-    bool const pvp = (sPlayerbotAIConfig.coaGearHighRiskPvp && bot->HasAura(COA_RULESET_HIGH_RISK)) ||
-                     bot->InBattleground() || bot->InArena() || bot->InBattlegroundQueue();
-
-    // The level 60 honor sets: Knight-Lieutenant's (rare 66), Knight-Captain's (rare 68), Lieutenant Commander's
-    // (rare 71), Marshal's (epic 71), Field Marshal's (epic 74) and their Horde counterparts.
-    static std::array<std::pair<uint32, uint32>, 5> const tiers60 = {{
-        { ITEM_QUALITY_RARE, 66 }, { ITEM_QUALITY_RARE, 68 }, { ITEM_QUALITY_RARE, 71 },
-        { ITEM_QUALITY_EPIC, 71 }, { ITEM_QUALITY_EPIC, 74 } }};
-    // Level 70 (FTA's top level): the rare honor sets (115), then Gladiator's (123), Merciless (136), Vengeful (146)
-    // and Brutal Gladiator's (154 to 159).
-    static std::array<std::pair<uint32, uint32>, 5> const tiers70 = {{
-        { ITEM_QUALITY_RARE, 115 }, { ITEM_QUALITY_EPIC, 123 }, { ITEM_QUALITY_EPIC, 136 },
-        { ITEM_QUALITY_EPIC, 146 }, { ITEM_QUALITY_EPIC, 159 } }};
-    auto const& tiers = bot->GetLevel() >= 70 ? tiers70 : tiers60;
+    bool const pvp = wantPvp ? *wantPvp :
+                     (sPlayerbotAIConfig.coaGearHighRiskPvp && bot->HasAura(COA_RULESET_HIGH_RISK)) ||
+                     bot->InBattleground() || bot->InArena() || bot->InBattlegroundQueue() ||
+                     CoaBotPool::IsArenaCalled(bot->GetGUID().GetCounter());
     uint32 quality = 0;
     uint32 itemLevel = 0;
     if (master)
@@ -4387,42 +4496,62 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot)
         // and a player at item level 22 left level 22 bots with nothing to wear (PTR, 07/10).
         itemLevel = std::max<uint32>(sum / count, bot->GetLevel() + 5);
         if (pvp && bot->GetLevel() >= 60)
-            itemLevel = std::max(itemLevel, tiers[0].second);
+            itemLevel = std::max(itemLevel, PvpTiers(bot)[0].second);
     }
     else if (pvp && bot->GetLevel() >= 60)
     {
-        // The tier follows the bot's best arena rating; without a team it is drawn once from the guid.
-        uint32 rating = 0;
-        for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
-            if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(bot->GetArenaTeamId(slot)))
-                rating = std::max<uint32>(rating, team->GetRating());
-        uint32 const tier = rating ? (rating < 1300 ? 0 : rating < 1500 ? 1 : rating < 1700 ? 2 : rating < 1900 ? 3 : 4)
-                                   : (bot->GetGUID().GetCounter() * 2654435761u) % 4;
-        quality = tiers[tier].first;
-        itemLevel = tiers[tier].second;
+        quality = PvpTierOf(bot).first;
+        itemLevel = PvpTierOf(bot).second;
     }
 
     uint32 const botId = bot->GetGUID().GetCounter();
-    if (GetValue(botId, "coaGearPvp") == uint32(pvp) && GetValue(botId, "coaGearScore") == itemLevel)
+    bool const twoSets = CoaArenaTeams::IsMember(botId);
+    if (twoSets && (GetValue(botId, GEAR_PVP) != 0) != pvp)
+    {
+        bool const has = GearInBank(bot).size() >= GEAR_SET_PIECES;
+        uint32 const level = has ? GetValue(botId, GEAR_AWAY) : GEAR_NONE;
+        SetPermanentValue(botId, GEAR_AWAY, GetValue(botId, GEAR_SCORE));
+        SetPermanentValue(botId, GEAR_SCORE, level);
+        SetPermanentValue(botId, GEAR_PVP, pvp);
+        SwapGearSets(bot);
+        LOG_DEBUG("playerbots", "coa gear: {} puts its {} set on", bot->GetName(), pvp ? "PvP" : "PvE");
+    }
+    uint32 const score = GetValue(botId, GEAR_SCORE);
+    if (GetValue(botId, GEAR_PVP) == uint32(pvp) && score == itemLevel)
+        return;
+    // A new tier waits for the end of the match, and comes at the next login (CoaPrepareArenaGear).
+    if (twoSets && pvp && bot->InArena() && score != GEAR_NONE)
+        return;
+    // A team that lost some rating keeps its better set.
+    if (twoSets && pvp && !master && score > itemLevel &&
+        std::any_of(PvpTiers(bot).begin(), PvpTiers(bot).end(), [score](PvpTier const& tier) { return tier.second == score; }))
         return;
 
     // A bot on its own keeps its PvP gear for 10 minutes out of a battleground and its queue: most queue again at
     // once, and each battleground cost two changes of some seventeen items (18,000 changes a night on the NUC).
     if (pvp)
         botAI->coaGearPvpSeenAt = getMSTime();
-    else if (!master && botAI->coaGearPvpSeenAt && GetMSTimeDiffToNow(botAI->coaGearPvpSeenAt) < 10 * MINUTE * IN_MILLISECONDS)
+    else if (!master && !twoSets && botAI->coaGearPvpSeenAt && GetMSTimeDiffToNow(botAI->coaGearPvpSeenAt) < 10 * MINUTE * IN_MILLISECONDS)
         return;
 
     // Each change destroys and creates some seventeen items: one bot at a time on the whole server.
     static std::atomic<uint32> lastRegear{0};
     uint32 last = lastRegear.load();
     // A bot grouped with a player goes first: it waited behind the High Risk bots regeared after a restart.
-    if (!master && (getMSTimeDiff(last, getMSTime()) < 1000 || !lastRegear.compare_exchange_strong(last, getMSTime())))
+    if (!master && !twoSets && (getMSTimeDiff(last, getMSTime()) < 1000 || !lastRegear.compare_exchange_strong(last, getMSTime())))
         return;
 
     uint32 const startedAt = getMSTime();
-    SetEventValue(botId, "coaGearPvp", pvp, 30 * DAY);
-    SetEventValue(botId, "coaGearScore", itemLevel, 30 * DAY);
+    if (twoSets)
+    {
+        SetPermanentValue(botId, GEAR_PVP, pvp);
+        SetPermanentValue(botId, GEAR_SCORE, itemLevel);
+    }
+    else
+    {
+        SetEventValue(botId, GEAR_PVP, pvp, 30 * DAY);
+        SetEventValue(botId, GEAR_SCORE, itemLevel, 30 * DAY);
+    }
     PlayerbotFactory::DestroyEquippedGear(bot);
     // The configured RandomGearScoreLimit applies to a bot out in the world, as in every other way of gearing a random
     // bot; a bot grouped under a player follows the player's item level (dungeons and raids), never this cap.

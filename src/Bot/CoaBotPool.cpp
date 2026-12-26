@@ -8,6 +8,7 @@
 
 #include "BattlegroundMgr.h"
 #include "CharacterCache.h"
+#include "CoaArenaTeams.h"
 #include "CoaBotPoolRules.h"
 #include "CoaBotRaces.h"
 #include "CoaMissionMgr.h"
@@ -44,7 +45,7 @@ namespace Rules = CoaBotPoolRules;
 struct Settings
 {
     uint32 size = 0;
-    uint32 maxLevelBots = 0;
+    uint32 maxLevelPct = 0;
     uint32 tankPct = 20;
     uint32 healPct = 20;
     bool keepLevels = true;
@@ -66,6 +67,7 @@ struct Slot
 struct Call
 {
     bool battleground = false;
+    bool arena = false;                 // held by CoaArenaTeams
     TeamId team = TEAM_ALLIANCE;
     uint32 queueType = 0, bracket = 0;  // battleground
     uint8 role = Rules::ROLE_DPS;       // dungeon
@@ -166,7 +168,7 @@ void Load()
                                                              sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL)));
     plan.tankPct = settings.tankPct;
     plan.healPct = settings.healPct;
-    plan.topBots = settings.maxLevelBots;
+    plan.topBots = settings.maxLevelPct;  // the share itself: more bots do not move those there
     uint32 const signature = Rules::Signature(plan);
 
     // Kept from the starts before, unless the settings they were given under changed.
@@ -187,7 +189,7 @@ void Load()
     }
     bool const samePlan = storedSignature == signature;
 
-    std::array<std::vector<Rules::Member>, 2> factions;
+    std::vector<std::pair<uint8, Rules::Member>> members;  // with the faction
     if (!accounts.empty())
     {
         auto const [minimum, maximum] = std::minmax_element(accounts.begin(), accounts.end());
@@ -212,10 +214,18 @@ void Load()
                     member.level = uint8(known->second & 0xFF);
                     member.role = uint8(known->second >> 8 & 0xFF);
                 }
-                factions[IsAlliance(race) ? TEAM_ALLIANCE : TEAM_HORDE].push_back(member);
+                members.emplace_back(IsAlliance(race) ? TEAM_ALLIANCE : TEAM_HORDE, member);
             } while (result->NextRow());
         }
     }
+
+    // No more than Size, those with a place first; the other characters of the accounts are left alone.
+    std::stable_partition(members.begin(), members.end(), [](auto const& entry) { return entry.second.level != 0; });
+    if (members.size() > settings.size)
+        members.resize(settings.size);
+    std::array<std::vector<Rules::Member>, 2> factions;
+    for (auto const& [team, member] : members)
+        factions[team].push_back(member);
 
     slots.clear();
     toBuild.clear();
@@ -224,9 +234,7 @@ void Load()
     for (uint8 team : { TEAM_ALLIANCE, TEAM_HORDE })
     {
         std::shuffle(factions[team].begin(), factions[team].end(), Rng());
-        // The bots of the top level shared as the factions are.
-        std::size_t const total = std::max<std::size_t>(1, factions[TEAM_ALLIANCE].size() + factions[TEAM_HORDE].size());
-        plan.topBots = uint32((settings.maxLevelBots * factions[team].size() + total / 2) / total);
+        plan.topBots = uint32((settings.maxLevelPct * factions[team].size() + 50) / 100);
         Rules::Assign(factions[team], plan);
         for (Rules::Member const& member : factions[team])
         {
@@ -257,7 +265,16 @@ void Load()
     if (!rows.empty())
         SaveRows(rows);
 
+    std::array<std::vector<CoaArenaTeamRules::Fighter>, 2> topBots;
+    for (uint8 team : { TEAM_ALLIANCE, TEAM_HORDE })
+        for (Rules::Member const& member : factions[team])
+            if (member.level == plan.maxLevel)
+                topBots[team].push_back({ member.guid, member.classId, member.role });
+    CoaArenaTeams::Sync(topBots, plan.maxLevel);
+
     std::shuffle(toBuild.begin(), toBuild.end(), Rng());
+    // Taken from the end: the arena teams first, a team needs all its members.
+    std::stable_partition(toBuild.begin(), toBuild.end(), [](uint32 bot) { return !CoaArenaTeams::IsMember(bot); });
     buildReported = toBuild.empty();
     LOG_INFO("playerbots", "Bot pool: {} bots ({} Alliance, {} Horde), {} still to build", slots.size(),
              factions[TEAM_ALLIANCE].size(), factions[TEAM_HORDE].size(), toBuild.size());
@@ -271,6 +288,12 @@ bool IsIdle(Player* bot)
 {
     return CoaWorld::IsFreeBot(bot) && sLFGMgr->GetState(bot->GetGUID()) == lfg::LFG_STATE_NONE &&
            !sCoaMissionMgr.IsOnMission(bot) && !building.contains(bot->GetGUID().GetCounter());
+}
+
+bool IsAsleep(uint32 bot)
+{
+    return !sRandomPlayerbotMgr.CoaIsCurrentBot(bot) && !CoaWorldIsBotHeld(bot) &&
+           !ObjectAccessor::FindConnectedPlayer(GuidOf(bot));
 }
 
 bool PlaysRole(Player* bot, uint8 role)
@@ -420,7 +443,7 @@ void BattlegroundWants(std::vector<Player*> const& humans)
 
 bool Serves(Call const& call, Want const& want)
 {
-    return call.battleground == want.battleground && call.team == want.team &&
+    return !call.arena && call.battleground == want.battleground && call.team == want.team &&
            (want.battleground ? call.queueType == want.queueType && call.bracket == want.bracket
                               : call.role == want.role);
 }
@@ -450,7 +473,7 @@ void ReviewCalls(time_t now)
             if (player->GetGroup() || player->InBattleground() || player->InBattlegroundQueue() ||
                 sLFGMgr->GetState(player->GetGUID()) != lfg::LFG_STATE_NONE)
                 drop = true;
-            else if (call.online && now - call.online > JOIN_TIMEOUT)
+            else if (!call.arena && call.online && now - call.online > JOIN_TIMEOUT)
             {
                 LOG_DEBUG("playerbots", "Bot pool: {} was called and joined no queue", player->GetName());
                 resting[bot] = now + REST_SECONDS;
@@ -481,6 +504,7 @@ void Pass(time_t now)
     for (Player* player : sRandomPlayerbotMgr.GetPlayers())
         if (player && player->IsInWorld() && !GET_PLAYERBOT_AI(player))
             humans.push_back(player);
+    CoaArenaTeams::Pass(humans, now);
     DungeonWants(humans);
     BattlegroundWants(humans);
 
@@ -493,7 +517,7 @@ void Pass(time_t now)
                 --want.count;
                 useful.insert(bot);
             }
-    std::erase_if(calls, [&useful](auto const& entry) { return !useful.contains(entry.first); });
+    std::erase_if(calls, [&useful](auto const& entry) { return !entry.second.arena && !useful.contains(entry.first); });
     if (std::none_of(wants.begin(), wants.end(), [](Want const& want) { return want.count > 0; }))
         return;
 
@@ -518,8 +542,7 @@ void Pass(time_t now)
 
     std::array<std::vector<uint32>, 2> asleep;
     for (auto const& [bot, slot] : slots)
-        if (!sRandomPlayerbotMgr.CoaIsCurrentBot(bot) && !resting.contains(bot) && !CoaWorldIsBotHeld(bot) &&
-            !ObjectAccessor::FindConnectedPlayer(GuidOf(bot)))
+        if (!pendingCalls.contains(bot) && !resting.contains(bot) && IsAsleep(bot))
             asleep[slot.team].push_back(bot);
     for (std::vector<uint32>& bots : asleep)
     {
@@ -624,7 +647,7 @@ void LoginCalled(time_t now)
         Slot const& slot = slots[bot];
         LOG_INFO("playerbots", "Bot pool: bot {} (level {}, {}) logs in for a {}", bot, slot.level,
                  slot.role == Rules::ROLE_TANK ? "tank" : slot.role == Rules::ROLE_HEAL ? "healer" : "damage",
-                 call.battleground ? "battleground" : "dungeon");
+                 call.arena ? "arena" : call.battleground ? "battleground" : "dungeon");
     }
 }
 
@@ -650,7 +673,7 @@ void PushCalled(time_t now)
             sRandomPlayerbotMgr.Revive(player);
             continue;
         }
-        if (IsIdle(player))
+        if (!call.arena && IsIdle(player))
             botAI->DoSpecificAction(call.battleground ? "bg join" : "lfg join", Event(), true);
     }
 }
@@ -759,7 +782,7 @@ void LoadConfig()
 {
     Settings loaded;
     loaded.size = sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.Size", 0);
-    loaded.maxLevelBots = sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.MaxLevelBots", 0);
+    loaded.maxLevelPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.MaxLevelPercent", 0));
     loaded.tankPct = std::min<uint32>(50, sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.TankPercent", 20));
     loaded.healPct = std::min<uint32>(50, sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.HealerPercent", 20));
     loaded.keepLevels = sConfigMgr->GetOption<bool>("AiPlayerbot.BotPool.KeepLevels", true);
@@ -774,6 +797,7 @@ void LoadConfig()
         loaded.size = 0;
     }
     settings = loaded;
+    CoaArenaTeams::LoadConfig();
 }
 
 bool Enabled() { return settings.size > 0; }
@@ -811,12 +835,67 @@ uint32 Allowance()
 
 bool IsCalled(uint32 bot) { return calls.contains(bot); }
 
+bool CanCall(uint32 bot)
+{
+    Slot const* slot = Find(bot);
+    if (!slot || !slot->built || calls.contains(bot) || resting.contains(bot))
+        return false;
+    if (Player* player = sRandomPlayerbotMgr.GetPlayerBot(GuidOf(bot)))
+        return sRandomPlayerbotMgr.IsRandomBot(player) && IsIdle(player);
+    return IsAsleep(bot);
+}
+
+void CallToArena(uint32 bot, time_t now)
+{
+    Call call;
+    call.arena = true;
+    call.since = now;
+    if (sRandomPlayerbotMgr.GetPlayerBot(GuidOf(bot)))
+    {
+        call.online = now;
+        calls[bot] = call;
+        return;
+    }
+    pendingLogins.push_back(bot);
+    pendingCalls[bot] = call;
+}
+
+bool IsArenaCalled(uint32 bot)
+{
+    auto const itr = calls.find(bot);
+    return itr != calls.end() && itr->second.arena;
+}
+
+Player* ArrivedForArena(uint32 bot, time_t now)
+{
+    auto const itr = calls.find(bot);
+    if (itr == calls.end() || !itr->second.arena || !itr->second.online || now - itr->second.online < 3)
+        return nullptr;
+    Player* player = sRandomPlayerbotMgr.GetPlayerBot(GuidOf(bot));
+    return player && IsIdle(player) ? player : nullptr;
+}
+
+void EndArenaCall(uint32 bot, bool rest)
+{
+    if (IsArenaCalled(bot))
+        calls.erase(bot);
+    if (pendingCalls.erase(bot))
+        std::erase(pendingLogins, bot);
+    if (rest)
+        resting[bot] = time(nullptr) + REST_SECONDS;
+}
+
 void OnBotLogin(Player* bot)
 {
     uint32 const id = bot->GetGUID().GetCounter();
     Slot* slot = Find(id);
-    if (!slot || slot->built || !sRandomPlayerbotMgr.IsRandomBot(bot) || bot->InBattleground() || InPlayersParty(bot))
+    if (!slot || !sRandomPlayerbotMgr.IsRandomBot(bot) || bot->InBattleground() || InPlayersParty(bot))
         return;
+    if (slot->built)
+    {
+        sRandomPlayerbotMgr.CoaPrepareArenaGear(bot);
+        return;
+    }
     sRandomPlayerbotMgr.CoaBuildPoolBot(bot);
     if (bot->GetLevel() != slot->level)
     {
@@ -826,6 +905,7 @@ void OnBotLogin(Player* bot)
     }
     slot->built = true;
     SaveSlot(id, *slot);
+    sRandomPlayerbotMgr.CoaPrepareArenaGear(bot);
 }
 
 void Update(uint32 diff)
@@ -834,6 +914,7 @@ void Update(uint32 diff)
     {
         if (!slots.empty())  // switched off by a reload
         {
+            CoaArenaTeams::Clear();
             slots.clear();
             toBuild.clear();
             calls.clear();
@@ -892,6 +973,8 @@ std::vector<std::string> Status()
         lines.push_back(Acore::StringFormat("Levels {}-{}: Alliance {} tanks, {} healers, {} damage; Horde {} tanks, "
                                             "{} healers, {} damage", std::max<uint32>(1, bracket * 10), bracket * 10 + 9,
                                             teams[0][1], teams[0][2], teams[0][0], teams[1][1], teams[1][2], teams[1][0]));
+    for (std::string const& line : CoaArenaTeams::Status())
+        lines.push_back(line);
     return lines;
 }
 }  // namespace CoaBotPool

@@ -53,18 +53,32 @@ that a new SquidBots version merges.
 `src/Bot/CoaBotPool.{h,cpp}`, rules in `CoaBotPoolRules.h` (test: `tests/coa_bot_pool_rules.cpp`), options
 `AiPlayerbot.BotPool.*`, off by default. Ours, not upstream's.
 
-- All characters of the random bot accounts are the pool; `Size` only raises the number of accounts (one character per
-  class each). `RandomPlayerbotFactory::CoaPoolAccounts` and `AssignAccountTypes` must agree on it.
+- The pool is at most `Size` characters of the random bot accounts (those with a place first, then by guid); the rest never
+  log in. `Size` also sets the number of accounts (one character per class each). `RandomPlayerbotFactory::CoaPoolAccounts` and `AssignAccountTypes` must agree on it.
 - Each bot's level and role is a row of `playerbots_random_bots` (event `pool`: level + role * 256 + built * 65536;
   `poolPlan` on bot 0: the settings they were given under, a change gives every bot a new place).
 - Built once, at login (`OnBotLoginInternal`), by `RandomizeFirst` with the level of its place; the role goes through
   `EnsureCoaSpecialization`. Afterwards `Randomize` only renews it. Unbuilt bots log in a few at a time to be built.
 - `Update` runs on the world thread before `RandomPlayerbotMgr::UpdateAI`. Every 5 s with a real player in a queue: seats
   missing, less the bots queued or called, then idle bots online, then logins, each after an idle bot logs out.
-- `MaxLevelBots` sets how many stand at the top level; the others are spread evenly below it.
+- `MaxLevelPercent` is the share at the top level; the others are spread evenly below it.
 - With the pool on, `RandomBotLevelMgr` (level brackets and resets) does nothing.
 - With `MaxRandomBots = 0` the pool is built, but nobody can make room: queues need `OnDemand.ExtraBots`.
 - `.playerbots rndbot pool` prints its state. Log lines start with "Bot pool:".
+
+### Its arena teams (2026-12-26, not yet tried in game)
+
+`src/Bot/CoaArenaTeams.{h,cpp}`, rules in `CoaArenaTeamRules.h` (test: `tests/coa_arena_team_rules.cpp`), options
+`BotPool.ArenaTeams{2v2,3v3,5v5}`.
+
+- `Sync` runs after each reading of the pool: keeps valid teams, disbands the other bot teams, founds the missing ones.
+  `ArenaTeam::Create` needs its captain online, so new teams are written to the database and loaded from it.
+- `Pass` (every 5 s, from the pool's): a real team in a rated queue at the bots' bracket gets one `Match`: gather (calls
+  held as `Call::arena`), queue (`JoinQueue` does what `HandleBattlemasterJoinArena` does, no battlemaster needed), play,
+  release. The core pairs by matchmaker rating, +-`Arena.MaxRatingDifference`, any rating after `RatingDiscardTimer`.
+- With the pool on, the older ways are off: captains kept online, teams made at login, rated joins of `BGJoinAction`.
+- Gear: `CoaUpdateGear` swaps the worn set with the one in the bank for members (`SwapGearSets`); rows `coaGearPvp`,
+  `coaGearScore` (worn), `coaGearAway` (bank). The bags are no place for it: refreshes empty them, bots sell from them.
 
 ## Checks
 

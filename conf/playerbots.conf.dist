@@ -1040,15 +1040,17 @@ AiPlayerbot.OnlineSelection.LevelWindow = 5
 # The MaxRandomBots bots online are drawn from the pool. ".playerbots rndbot pool" shows its state.
 # Replaces the level brackets and level resets below. Not for self-found or fresh start realms.
 # Offline bots cost no memory, only disk space in the characters database.
-#    Size:           bots in the pool, rounded up to whole accounts. Default: 0 (off)
-#    MaxLevelBots:   how many of them are at RandomBotMaxLevel, for its battlegrounds and arenas. The others are
-#                    spread evenly over the brackets below it. 0: no more than in any bracket. Default: 0
+#    Size:           the most bots in the pool. Bots of the random bot accounts beyond it stay out of the world.
+#                    Default: 0 (off)
+#    MaxLevelPercent: how many percent of them are at RandomBotMaxLevel, for its battlegrounds and arenas. The others
+#                    are spread evenly over the brackets below it. 0: no more than in any bracket. Default: 0
+#                    (2000 bots with 17: 340 at the top level, about 235 in each bracket below 70)
 #    TankPercent, HealerPercent: their share, the rest deal damage. Default: 20, 20
-#                    Changing them, or the level range, gives every bot a new place.
+#                    Changing a percentage or the level range gives every bot a new place: all are built again.
 #    KeepLevels:     1: a bot of the pool earns no experience, except in the party of a real player. Default: 1
 #    BuildPerMinute: bots built per minute while the usual ones are online (0: only when they log in). Default: 30
 AiPlayerbot.BotPool.Size = 0
-AiPlayerbot.BotPool.MaxLevelBots = 0
+AiPlayerbot.BotPool.MaxLevelPercent = 0
 AiPlayerbot.BotPool.TankPercent = 20
 AiPlayerbot.BotPool.HealerPercent = 20
 AiPlayerbot.BotPool.KeepLevels = 1
@@ -1056,7 +1058,7 @@ AiPlayerbot.BotPool.BuildPerMinute = 30
 
 # When a real player queues in the dungeon finder or for a battleground, the bots online that fit join, and those
 # still missing (role, level, faction) log in from the pool. For each, an idle bot away from the players logs out:
-# the number online stays the same. Arenas and raids are not covered. Needs RandomBotJoinLfg, RandomBotJoinBG.
+# the number online stays the same. Arena skirmishes and raids are not covered. Needs RandomBotJoinLfg, RandomBotJoinBG.
 # With MaxRandomBots = 0 no bot can make room: set ExtraBots then.
 #    OnDemand:                    Default: 1 (used with BotPool.Size above 0)
 #    OnDemand.ExtraBots:          bots that may log in above MaxRandomBots before others have to leave; they log out
@@ -1065,6 +1067,21 @@ AiPlayerbot.BotPool.BuildPerMinute = 30
 AiPlayerbot.BotPool.OnDemand = 1
 AiPlayerbot.BotPool.OnDemand.ExtraBots = 0
 AiPlayerbot.BotPool.OnDemand.FillBattlegrounds = 1
+
+# The arena teams of the bot pool: permanent teams of its bots at RandomBotMaxLevel, each bot in one team. 2v2 is a
+# healer and a damage dealer or two damage dealers, 3v3 a healer and two damage dealers, 5v5 one or two healers.
+# Their ratings are spread between RandomBotArenaTeamMinRating and RandomBotArenaTeamMaxRating, most around the middle,
+# then change with the matches they play. When a real team queues for a rated arena, a bot team near its rating logs in
+# (needs OnDemand) and queues against it. Only at the bots' level bracket (70-74 with RandomBotMaxLevel 70).
+# Each member keeps a second set of gear, PvP gear for the rating of its team (below 1300 the honor set, then one
+# season better at 1300, 1500, 1700 and 1900), worn for battlegrounds and arenas only (needs CoaGearByContent).
+# Fewer teams are made when the pool has too few bots at the top level: these defaults need about 250.
+# Replaces RandomBotArenaTeam*Count and RandomBotAutoJoinBGRatedArena*Count. The bot teams from before are disbanded;
+# a team with a player's character in it is never touched.
+# Default: 30, 30, 20 (used with BotPool.Size above 0)
+AiPlayerbot.BotPool.ArenaTeams2v2 = 30
+AiPlayerbot.BotPool.ArenaTeams3v3 = 30
+AiPlayerbot.BotPool.ArenaTeams5v5 = 20
 
 # Percentage ratio of Alliance and Horde randombots
 AiPlayerbot.RandomBotAllianceRatio = 50
@@ -5182,13 +5199,14 @@ AiPlayerbot.RandomBotAutoJoinBGRatedArena5v5Count = 0
 # Warning: Reinitializing bots completely resets them (command in game: .playerbots rndbot init)
 # Bots only join one arena team to avoid queueing issues. Take that into account when increasing count.
 # Default: 2v2: 10 (20 Bots), 3v3: 10 (30 bots), 5v5: 0 (CoA has no 5v5; bot 5v5 teams left from before are disbanded at start)
+# Not used with the bot pool (BotPool.ArenaTeams*).
 AiPlayerbot.RandomBotArenaTeam2v2Count = 10
 AiPlayerbot.RandomBotArenaTeam3v3Count = 10
 AiPlayerbot.RandomBotArenaTeam5v5Count = 0
 
 # Arena rating is randomized on team creation.
-# Default: Max: 2000, Min: 1000
-AiPlayerbot.RandomBotArenaTeamMaxRating = 2000
+# Default: Max: 2200, Min: 1000
+AiPlayerbot.RandomBotArenaTeamMaxRating = 2200
 AiPlayerbot.RandomBotArenaTeamMinRating = 1000
 
 # Delete all randombot (and any addclass bot) arena teams on startup. While enabled,

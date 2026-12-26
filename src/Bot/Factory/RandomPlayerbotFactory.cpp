@@ -1083,9 +1083,10 @@ void RandomPlayerbotFactory::LoadArenaTeamData()
 
     // A bracket set to 0 has no bot teams: those left from an earlier setting are disbanded (CoA has no 5v5,
     // and the 1v1 solo queue takes the 5v5 team slot).
+    // With the bot pool on, CoaArenaTeams looks after them.
     for (auto const& [type, target] : _configTargets)
     {
-        if (target > 0 || _botArenaTeamRegistry[type].empty())
+        if (CoaBotPool::Enabled() || target > 0 || _botArenaTeamRegistry[type].empty())
             continue;
         for (uint32 teamId : _botArenaTeamRegistry[type])
             if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId))
@@ -1135,7 +1136,7 @@ void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot)
     if (!sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId()))
         return;
 
-    if (sPlayerbotAIConfig.deleteRandomBotArenaTeams)
+    if (sPlayerbotAIConfig.deleteRandomBotArenaTeams || CoaBotPool::Enabled())
         return;
 
     if (bot->GetLevel() < ArenaTeamMinLevel())

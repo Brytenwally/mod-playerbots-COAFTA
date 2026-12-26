@@ -18,6 +18,7 @@
 
 #include "Define.h"
 
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,7 @@ namespace CoaBotPool
 {
 void LoadConfig();
 bool Enabled();
-// Bots the pool holds at least (0: off).
+// Bots the pool holds at most (0: off).
 uint32 Size();
 
 // The random bot accounts changed (start, ".playerbots rndbot reload"): the places are read again on the next update.
@@ -47,6 +48,15 @@ bool BuildsInPlace(uint32 bot);
 uint32 Allowance();
 // Called for a real player's queue: it joins at once.
 bool IsCalled(uint32 bot);
+
+// For CoaArenaTeams, on the world thread. CanCall: built, and idle or offline.
+bool CanCall(uint32 bot);
+void CallToArena(uint32 bot, time_t now);
+bool IsArenaCalled(uint32 bot);
+// In the world and ready to queue, else nullptr.
+Player* ArrivedForArena(uint32 bot, time_t now);
+// rest: not called again for a while.
+void EndArenaCall(uint32 bot, bool rest);
 
 // At login: a bot not built yet is built.
 void OnBotLogin(Player* bot);

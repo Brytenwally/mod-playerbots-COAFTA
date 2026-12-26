@@ -67,6 +67,8 @@ public:
     static void GetBotArenaTeamCaptains(ArenaType type, std::vector<ObjectGuid>& out);
     static void LoadArenaTeamData();
     static bool IsBotArenaTeam(ArenaTeam const* team);
+    // A free name, no longer given to another; empty: none left.
+    static std::string CreateRandomArenaTeamName();
 
 private:
     friend class ArenaTeamAssignOperation;
@@ -77,7 +79,6 @@ private:
     static void AssignBotToArenaTeamInternal(Player* bot);
     static void CollectJoinableBotArenaTeams(ArenaType type, TeamId faction, std::vector<ArenaTeam*>& out);
     static void CreateBotArenaTeam(Player* bot, ArenaType type);
-    static std::string CreateRandomArenaTeamName();
 
     static inline std::vector<std::string> _availableArenaTeamNames;
     static inline std::map<ArenaType, std::vector<uint32>> _botArenaTeamRegistry;
