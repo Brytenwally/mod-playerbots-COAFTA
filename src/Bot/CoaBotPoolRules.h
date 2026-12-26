@@ -49,12 +49,14 @@ struct Plan
     uint32_t maxLevel = 60;
     uint32_t tankPct = 20;
     uint32_t healPct = 20;
+    uint32_t topBots = 0;  // bots at maxLevel, 0: as many as in any bracket
 };
 
 // Changes when the settings the places depend on do.
 inline uint32_t Signature(Plan const& plan)
 {
-    return 1 + plan.minLevel + plan.maxLevel * 101 + plan.tankPct * 101 * 101 + plan.healPct * 101 * 101 * 101;
+    return 1 + plan.minLevel + plan.maxLevel * 101 + plan.tankPct * 101 * 101 + plan.healPct * 101 * 101 * 101 +
+           plan.topBots * 104060401u;
 }
 
 // Gives every member of one faction without a level its place: the roles to their shares first, spread over the
@@ -132,14 +134,32 @@ inline void Assign(std::vector<Member>& members, Plan const& plan)
                 m.role = m.canPlay & Mask(ROLE_TANK) ? ROLE_TANK : ROLE_HEAL;
         }
 
+        // The top level first, up to its own number, with the same shares of roles.
+        uint32_t last = plan.maxLevel;
+        if (plan.topBots && plan.maxLevel > plan.minLevel)
+        {
+            uint32_t const tanks = (plan.topBots * plan.tankPct + 50) / 100;
+            uint32_t const healers = (plan.topBots * plan.healPct + 50) / 100;
+            uint32_t const wanted = m.role == ROLE_TANK   ? tanks
+                                    : m.role == ROLE_HEAL ? healers
+                                                          : plan.topBots - std::min(plan.topBots, tanks + healers);
+            if (roleLevel[{ m.role, plan.maxLevel }] < wanted)
+            {
+                m.level = uint8_t(plan.maxLevel);
+                count(m);
+                continue;
+            }
+            last = plan.maxLevel - 1;
+        }
+
         uint32_t bracket = BracketOf(plan.minLevel);
-        for (uint32_t b = bracket; b <= BracketOf(plan.maxLevel); ++b)
+        for (uint32_t b = bracket; b <= BracketOf(last); ++b)
             if (std::make_pair(roleBracket[{ m.role, b }], bracketTotal[b]) <
                 std::make_pair(roleBracket[{ m.role, bracket }], bracketTotal[bracket]))
                 bracket = b;
 
         uint32_t const low = std::max(plan.minLevel, bracket * 10);
-        uint32_t const high = std::min(plan.maxLevel, bracket * 10 + 9);
+        uint32_t const high = std::min(last, bracket * 10 + 9);
         uint32_t level = low;
         for (uint32_t l = low; l <= high; ++l)
             if (std::make_pair(roleLevel[{ m.role, l }], levelTotal[l]) <

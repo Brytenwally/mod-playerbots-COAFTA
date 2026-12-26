@@ -3018,6 +3018,10 @@ void RandomPlayerbotMgr::KeepArenaCaptainsOnline()
         for (ObjectGuid const& captain : captains)
         {
             uint32 const bot = captain.GetCounter();
+            // A captain below the arena level (the realm's top level was raised, or the bot pool moved it) cannot queue.
+            CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(captain);
+            if (!entry || entry->Level < RandomPlayerbotFactory::ArenaTeamMinLevel())
+                continue;
             if (logins >= 10 || ObjectAccessor::FindConnectedPlayer(captain) ||
                 !sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(captain)))
                 continue;
@@ -4345,9 +4349,15 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot)
 
     // The level 60 honor sets: Knight-Lieutenant's (rare 66), Knight-Captain's (rare 68), Lieutenant Commander's
     // (rare 71), Marshal's (epic 71), Field Marshal's (epic 74) and their Horde counterparts.
-    static std::array<std::pair<uint32, uint32>, 5> const tiers = {{
+    static std::array<std::pair<uint32, uint32>, 5> const tiers60 = {{
         { ITEM_QUALITY_RARE, 66 }, { ITEM_QUALITY_RARE, 68 }, { ITEM_QUALITY_RARE, 71 },
         { ITEM_QUALITY_EPIC, 71 }, { ITEM_QUALITY_EPIC, 74 } }};
+    // Level 70 (FTA's top level): the rare honor sets (115), then Gladiator's (123), Merciless (136), Vengeful (146)
+    // and Brutal Gladiator's (154 to 159).
+    static std::array<std::pair<uint32, uint32>, 5> const tiers70 = {{
+        { ITEM_QUALITY_RARE, 115 }, { ITEM_QUALITY_EPIC, 123 }, { ITEM_QUALITY_EPIC, 136 },
+        { ITEM_QUALITY_EPIC, 146 }, { ITEM_QUALITY_EPIC, 159 } }};
+    auto const& tiers = bot->GetLevel() >= 70 ? tiers70 : tiers60;
     uint32 quality = 0;
     uint32 itemLevel = 0;
     if (master)
@@ -4417,7 +4427,8 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot)
     // The configured RandomGearScoreLimit applies to a bot out in the world, as in every other way of gearing a random
     // bot; a bot grouped under a player follows the player's item level (dungeons and raids), never this cap.
     uint32 const gearScoreLimit = !master && sPlayerbotAIConfig.randomGearScoreLimit
-                                      ? PlayerbotFactory::CalcMixedGearScore(sPlayerbotAIConfig.randomGearScoreLimit,
+                                      ? PlayerbotFactory::CalcMixedGearScore(
+                                            std::max<uint32>(sPlayerbotAIConfig.randomGearScoreLimit, pvp ? itemLevel : 0),
                                                                             sPlayerbotAIConfig.randomGearQualityLimit)
                                       : 0;
     PlayerbotFactory factory(bot, bot->GetLevel(), quality, gearScoreLimit);

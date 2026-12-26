@@ -80,11 +80,27 @@ int main()
     for (Member const& m : few)
         assert(m.level == 60 && m.role != ROLE_HEAL);
 
+    // A number of its own at the top level, the roles in their shares; the rest even below it.
+    std::vector<Member> topped = Faction(1000);
+    Assign(topped, { 1, 70, 20, 20, 175 });
+    std::array<uint32_t, ROLES> top{};
+    std::map<uint32_t, uint32_t> below;
+    for (Member const& m : topped)
+        if (m.level == 70)
+            ++top[m.role];
+        else
+            ++below[BracketOf(m.level)];
+    assert(top[ROLE_TANK] == 35 && top[ROLE_HEAL] == 35 && top[ROLE_DPS] == 105);
+    assert(below.size() == 7);
+    for (auto const& [bracket, n] : below)
+        assert(n >= 116 && n <= 120);
+
     std::vector<Member> none;
     Assign(none, plan);
     assert(none.empty());
 
-    assert(Signature(plan) != Signature({ 1, 60, 20, 25 }) && Signature(plan) != Signature({ 10, 60, 20, 20 }));
+    assert(Signature(plan) != Signature({ 1, 60, 20, 25 }) && Signature(plan) != Signature({ 10, 60, 20, 20 }) &&
+           Signature(plan) != Signature({ 1, 60, 20, 20, 175 }));
 
     using Seats = std::array<uint32_t, ROLES>;
     assert((MissingSeats({}) == Seats{ 3, 1, 1 }));

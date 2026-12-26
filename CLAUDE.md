@@ -43,7 +43,8 @@ that a new SquidBots version merges.
 - **Races**: random bots use FTA's added races (`CoACustomRaces.BotsEnable = 1`), both genders. A race can be tuned
   with `AiPlayerbot.BotRace.<id>` lines.
 - **Defaults**: auction house bot off (FTA runs mod-auctionator; only one may run), zone channel 1, world channel
-  `World`. Unchanged: level cap of random bots 60, 500 bots, CoA classes only, AI chat (CoaMind) off.
+  `World`. Top level 70 (FTA's; CoA's is 60): random bots, gear limit 125, battleground and
+  arena brackets of level 70. Unchanged: 500 bots, CoA classes only, AI chat (CoaMind) off.
 - Not ported: item origin notes for master loot and mail, fall damage before absorbs.
 - Dungeon Clear (`mod-dungeon-clear`) is a separate optional module; without it the log says so at startup.
 
@@ -60,6 +61,7 @@ that a new SquidBots version merges.
   `EnsureCoaSpecialization`. Afterwards `Randomize` only renews it. Unbuilt bots log in a few at a time to be built.
 - `Update` runs on the world thread before `RandomPlayerbotMgr::UpdateAI`. Every 5 s with a real player in a queue: seats
   missing, less the bots queued or called, then idle bots online, then logins, each after an idle bot logs out.
+- `MaxLevelBots` sets how many stand at the top level; the others are spread evenly below it.
 - With the pool on, `RandomBotLevelMgr` (level brackets and resets) does nothing.
 - With `MaxRandomBots = 0` the pool is built, but nobody can make room: queues need `OnDemand.ExtraBots`.
 - `.playerbots rndbot pool` prints its state. Log lines start with "Bot pool:".

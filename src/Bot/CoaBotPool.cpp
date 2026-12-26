@@ -44,6 +44,7 @@ namespace Rules = CoaBotPoolRules;
 struct Settings
 {
     uint32 size = 0;
+    uint32 maxLevelBots = 0;
     uint32 tankPct = 20;
     uint32 healPct = 20;
     bool keepLevels = true;
@@ -165,6 +166,7 @@ void Load()
                                                              sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL)));
     plan.tankPct = settings.tankPct;
     plan.healPct = settings.healPct;
+    plan.topBots = settings.maxLevelBots;
     uint32 const signature = Rules::Signature(plan);
 
     // Kept from the starts before, unless the settings they were given under changed.
@@ -222,6 +224,9 @@ void Load()
     for (uint8 team : { TEAM_ALLIANCE, TEAM_HORDE })
     {
         std::shuffle(factions[team].begin(), factions[team].end(), Rng());
+        // The bots of the top level shared as the factions are.
+        std::size_t const total = std::max<std::size_t>(1, factions[TEAM_ALLIANCE].size() + factions[TEAM_HORDE].size());
+        plan.topBots = uint32((settings.maxLevelBots * factions[team].size() + total / 2) / total);
         Rules::Assign(factions[team], plan);
         for (Rules::Member const& member : factions[team])
         {
@@ -754,6 +759,7 @@ void LoadConfig()
 {
     Settings loaded;
     loaded.size = sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.Size", 0);
+    loaded.maxLevelBots = sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.MaxLevelBots", 0);
     loaded.tankPct = std::min<uint32>(50, sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.TankPercent", 20));
     loaded.healPct = std::min<uint32>(50, sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.HealerPercent", 20));
     loaded.keepLevels = sConfigMgr->GetOption<bool>("AiPlayerbot.BotPool.KeepLevels", true);

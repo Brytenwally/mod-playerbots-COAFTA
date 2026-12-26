@@ -993,9 +993,9 @@ AiPlayerbot.EndFishingWithMaster = 30.0
 # Enable/Disable randomly generated password for randombot accounts
 AiPlayerbot.RandomBotRandomPassword = 1
 
-# Minimum and maximum levels for randombots
+# Minimum and maximum levels for randombots (FTA's top level is 70)
 AiPlayerbot.RandomBotMinLevel = 1
-AiPlayerbot.RandomBotMaxLevel = 60
+AiPlayerbot.RandomBotMaxLevel = 70
 
 # Sync max randombot level with max level of online players
 # Default: 0 (disabled)
@@ -1041,11 +1041,14 @@ AiPlayerbot.OnlineSelection.LevelWindow = 5
 # Replaces the level brackets and level resets below. Not for self-found or fresh start realms.
 # Offline bots cost no memory, only disk space in the characters database.
 #    Size:           bots in the pool, rounded up to whole accounts. Default: 0 (off)
+#    MaxLevelBots:   how many of them are at RandomBotMaxLevel, for its battlegrounds and arenas. The others are
+#                    spread evenly over the brackets below it. 0: no more than in any bracket. Default: 0
 #    TankPercent, HealerPercent: their share, the rest deal damage. Default: 20, 20
 #                    Changing them, or the level range, gives every bot a new place.
 #    KeepLevels:     1: a bot of the pool earns no experience, except in the party of a real player. Default: 1
 #    BuildPerMinute: bots built per minute while the usual ones are online (0: only when they log in). Default: 30
 AiPlayerbot.BotPool.Size = 0
+AiPlayerbot.BotPool.MaxLevelBots = 0
 AiPlayerbot.BotPool.TankPercent = 20
 AiPlayerbot.BotPool.HealerPercent = 20
 AiPlayerbot.BotPool.KeepLevels = 1
@@ -1387,7 +1390,7 @@ AiPlayerbot.ResetBotLevel.Enabled = 0
 # The maximum level a bot can reach before being reset.
 # Default:     80
 # Valid range: 2-80 (or 0 to disable the max-level reset check; SkipFromLevel/SkipToLevel still apply)
-AiPlayerbot.ResetBotLevel.MaxLevel = 80
+AiPlayerbot.ResetBotLevel.MaxLevel = 70
 
 # The level bots will be reset to. For Death Knights, if this is below the heroic starting level,
 # they will be reset to the heroic starting level instead.
@@ -1485,8 +1488,9 @@ AiPlayerbot.RandomGearQualityLimit = 4
 # WotLK
 # Max iLVL Tier 7(10/25) = 200/213 | Tier 8(10/25) = 225/232 | Tier 9(10/25) = 232/245 | Tier 10(10/25/HC) = 251/264/290
 # Max iLVL Phase 1(Naxx) = 224 | Phase 2(Ulduar) = 245 | Phase 3(ToC) = 258 | Phase 4(ICC) = 290
-# Default: 0 (no limit)
-AiPlayerbot.RandomGearScoreLimit = 92
+# Default: 0 (no limit)# FTA: 125, the first phase at level 70. Bots up to level 60 get nothing of a later expansion (LimitGearExpansion),
+# so they stay at 92 or less. The PvP gear of a rated bot goes above it.
+AiPlayerbot.RandomGearScoreLimit = 125
 
 # With RandomGearQualityLimit = 4 (epic), the level from which bots may wear epic gear; below it they
 # keep to rare. Conquest of Azeroth Worldforged items count as gear of their level, whatever
@@ -1630,7 +1634,7 @@ AiPlayerbot.botActiveAloneSmartScale = 1
 AiPlayerbot.botActiveAloneSmartScaleDiffLimitfloor = 50
 AiPlayerbot.botActiveAloneSmartScaleDiffLimitCeiling = 200
 AiPlayerbot.botActiveAloneSmartScaleWhenMinLevel = 1
-AiPlayerbot.botActiveAloneSmartScaleWhenMaxLevel = 80
+AiPlayerbot.botActiveAloneSmartScaleWhenMaxLevel = 70
 
 #
 #
@@ -5146,10 +5150,11 @@ AiPlayerbot.RandomBotAutoJoinBG = 1
 # CoA's PvpDifficulty.dbc, not the list above: Warsong Gulch, Arathi Basin and Eye of the Storm all start at
 # level 10 (bracket 4 = 50-59, 5 = 60-69), Alterac Valley bracket 0 = 60, Isle of Conquest starts at 71.
 # Add lower brackets (e.g. WS 1,2,3,4) for levelling bots; Eye of the Storm needs a count above 0.
-AiPlayerbot.RandomBotAutoJoinWSBrackets = 5
+# FTA: the brackets of level 70 bots (its PvpDifficulty.dbc: Alterac Valley 1 = 61-70, Eye of the Storm 1 = 70-79).
+AiPlayerbot.RandomBotAutoJoinWSBrackets = 6
 AiPlayerbot.RandomBotAutoJoinABBrackets = 5
-AiPlayerbot.RandomBotAutoJoinAVBrackets = 0
-AiPlayerbot.RandomBotAutoJoinEYBrackets = 5
+AiPlayerbot.RandomBotAutoJoinAVBrackets = 1
+AiPlayerbot.RandomBotAutoJoinEYBrackets = 1
 AiPlayerbot.RandomBotAutoJoinICBrackets = 1
 
 # Battlegrounds battles count (per bracket):
@@ -5162,7 +5167,8 @@ AiPlayerbot.RandomBotAutoJoinBGICCount = 0
 # Arena bracket (single bracket only):
 # CoA: 10 is the 60-64 bracket of the arenas, that of level 60 bots. Random bots make arena teams at
 # AiPlayerbot.RandomBotMaxLevel (60) when it is below 70 (before 1.9, only from level 70: no team on CoA).
-AiPlayerbot.RandomBotAutoJoinArenaBracket = 10
+# FTA: 12, the 70-74 bracket.
+AiPlayerbot.RandomBotAutoJoinArenaBracket = 12
 
 # Arena battles count:
 # CoA: one rated 2v2 and one rated 3v3 kept going by the bots by default (1.9, PvP).
