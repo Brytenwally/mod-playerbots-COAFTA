@@ -191,9 +191,10 @@ bool ModuleDBUpdater::Update(PlayerbotsDatabasePool& pool, DBUpdaterInfo const& 
     Path const sourceDirectory(info.SourceDirectory);
     if (!std::filesystem::is_directory(sourceDirectory))
     {
-        LOG_ERROR("sql.updates", "The {} source directory {} does not exist. Set SourceDirectory in worldserver.conf.",
-                  info.Name, sourceDirectory.generic_string());
-        return false;
+        // A repack has no module sources: its SQL is applied by apply-playerbots-sql.bat.
+        LOG_WARN("sql.updates", "The {} source directory {} does not exist, its updates are skipped.",
+                 info.Name, sourceDirectory.generic_string());
+        return true;
     }
 
     for (char const* table : { "updates", "updates_include" })
