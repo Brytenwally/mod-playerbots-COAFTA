@@ -1054,6 +1054,7 @@ AiPlayerbot.BotPool.BuildPerMinute = 30
 # When a real player queues in the dungeon finder or for a battleground, the bots online that fit join, and those
 # still missing (role, level, faction) log in from the pool. For each, an idle bot away from the players logs out:
 # the number online stays the same. Arenas and raids are not covered. Needs RandomBotJoinLfg, RandomBotJoinBG.
+# With MaxRandomBots = 0 no bot can make room: set ExtraBots then.
 #    OnDemand:                    Default: 1 (used with BotPool.Size above 0)
 #    OnDemand.ExtraBots:          bots that may log in above MaxRandomBots before others have to leave; they log out
 #                                 again once no queue needs them. Default: 0

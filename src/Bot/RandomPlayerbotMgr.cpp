@@ -262,6 +262,9 @@ void RandomPlayerbotMgr::CoaTrimBotsForPlayers(uint32 target)
         if (!GetEventValue(bot, "add"))
             continue;  // already leaving
 
+        if (CoaBotPool::IsCalled(bot) || CoaBotPool::BuildsInPlace(bot))
+            continue;
+
         Player* player = GetPlayerBot(ObjectGuid::Create<HighGuid::Player>(bot));
         if (player && (player->GetGroup() || player->InBattleground() || player->InArena() ||
                        player->InBattlegroundQueue() || !player->IsInWorld() || player->GetMap()->IsDungeon()))
@@ -424,7 +427,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     maxAllowedBotCount = GetTargetBotCount();
 
     GetBots();
-    CoaTrimBotsForPlayers(maxAllowedBotCount);
+    CoaTrimBotsForPlayers(maxAllowedBotCount + CoaBotPool::Allowance());
     // Copied deliberately: ProcessBot() erases from currentBots while this is
     // being iterated below, so the loops must run over a snapshot. A vector in
     // the same order: one allocation per tick instead of one per bot (2000 at the bench target).

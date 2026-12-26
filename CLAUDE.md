@@ -47,6 +47,23 @@ that a new SquidBots version merges.
 - Not ported: item origin notes for master loot and mail, fall damage before absorbs.
 - Dungeon Clear (`mod-dungeon-clear`) is a separate optional module; without it the log says so at startup.
 
+## The bot pool (2026-12-26, not yet tried in game)
+
+`src/Bot/CoaBotPool.{h,cpp}`, rules in `CoaBotPoolRules.h` (test: `tests/coa_bot_pool_rules.cpp`), options
+`AiPlayerbot.BotPool.*`, off by default. Ours, not upstream's.
+
+- All characters of the random bot accounts are the pool; `Size` only raises the number of accounts (one character per
+  class each). `RandomPlayerbotFactory::CoaPoolAccounts` and `AssignAccountTypes` must agree on it.
+- Each bot's level and role is a row of `playerbots_random_bots` (event `pool`: level + role * 256 + built * 65536;
+  `poolPlan` on bot 0: the settings they were given under, a change gives every bot a new place).
+- Built once, at login (`OnBotLoginInternal`), by `RandomizeFirst` with the level of its place; the role goes through
+  `EnsureCoaSpecialization`. Afterwards `Randomize` only renews it. Unbuilt bots log in a few at a time to be built.
+- `Update` runs on the world thread before `RandomPlayerbotMgr::UpdateAI`. Every 5 s with a real player in a queue: seats
+  missing, less the bots queued or called, then idle bots online, then logins, each after an idle bot logs out.
+- With the pool on, `RandomBotLevelMgr` (level brackets and resets) does nothing.
+- With `MaxRandomBots = 0` the pool is built, but nobody can make room: queues need `OnDemand.ExtraBots`.
+- `.playerbots rndbot pool` prints its state. Log lines start with "Bot pool:".
+
 ## Checks
 
 - Rule tests, without a server: compile each `tests/*.cpp` alone with every folder of `src` as include path, C++20.

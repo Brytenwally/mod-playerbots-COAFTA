@@ -43,6 +43,8 @@ bool IsBuilt(uint32 bot);
 bool KeepsLevel(Player* bot);
 // Being built while the world does not need it: no trip across the world.
 bool BuildsInPlace(uint32 bot);
+// Bots that may be online above the usual number: those being built, and OnDemand.ExtraBots.
+uint32 Allowance();
 // Called for a real player's queue: it joins at once.
 bool IsCalled(uint32 bot);
 

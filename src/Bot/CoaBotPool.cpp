@@ -798,6 +798,11 @@ bool KeepsLevel(Player* bot)
 }
 
 bool BuildsInPlace(uint32 bot) { return building.contains(bot); }
+uint32 Allowance()
+{
+    return Enabled() ? uint32(building.size()) + (settings.onDemand ? settings.extraBots : 0) : 0;
+}
+
 bool IsCalled(uint32 bot) { return calls.contains(bot); }
 
 void OnBotLogin(Player* bot)
