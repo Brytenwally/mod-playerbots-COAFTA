@@ -285,7 +285,7 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(PlayerbotLoginQueryHolder con
     {
         // Debug log
         LOG_DEBUG("mod-playerbots", "Bot player could not be loaded for account ID: {}", botAccountId);
-        botSession->LogoutPlayer(true);
+        // FTA: no LogoutPlayer here, the session has no player to log out
         delete botSession;
         PlayerbotHolder::botLoading.erase(holder.GetGuid());
 

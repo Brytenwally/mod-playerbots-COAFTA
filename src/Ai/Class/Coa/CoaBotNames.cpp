@@ -88,7 +88,9 @@ void ApplyCoaBotSurnames()
 
         std::string escaped = rename.to;
         CharacterDatabase.EscapeString(escaped);
-        trans->Append("UPDATE characters SET name = '{}' WHERE guid = {}", escaped, rename.guid);
+        // FTA: a login under a refused name sets AT_LOGIN_RENAME (1), which blocks every later login
+        trans->Append("UPDATE characters SET name = '{}', at_login = at_login & ~1 WHERE guid = {}", escaped,
+                      rename.guid);
     }
     CharacterDatabase.CommitTransaction(trans);
 

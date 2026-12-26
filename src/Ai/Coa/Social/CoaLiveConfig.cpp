@@ -14,6 +14,7 @@
 #include "CoaSurnameRules.h"
 #include "Config.h"
 #include "Log.h"
+#include "ObjectMgr.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -29,6 +30,15 @@ void PlayerbotAIConfig::LoadCoaLiveConfig()
         coaBotSurname = CoaSurnameModeOf(surname);
         if (coaBotSurname != static_cast<uint32>(surname))
             LOG_ERROR("server.loading", "AiPlayerbot.CoaBotSurname = {} is not 0, 1 or 2: read as 1.", surname);
+
+        // FTA: the core takes one-word names of 12 letters at most (CoA's takes two words, 25). A bot with a surname
+        // is refused by the database or by Player::LoadFromDB.
+        if (MAX_PLAYER_NAME < 25 && coaBotSurname != COA_SURNAME_NONE)
+        {
+            LOG_WARN("server.loading", "AiPlayerbot.CoaBotSurname = {} needs a core with two-word names: read as 0.",
+                     surname);
+            coaBotSurname = COA_SURNAME_NONE;
+        }
     }
     coaBotIdentify = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaBotIdentify", true);
     coaLiveEnable = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.Enable", true);

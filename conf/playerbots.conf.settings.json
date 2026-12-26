@@ -128,7 +128,7 @@
    "title": "Bot surname",
    "description": "Random bots carry the surname \"Bot\" (1), so players tell them from real players at a glance, no surname (0), or a family name of their own (2).",
    "type": "int",
-   "default": 1,
+   "default": 0,
    "default_if_missing": "COA_SURNAME_BOT",
    "coa": true
   },

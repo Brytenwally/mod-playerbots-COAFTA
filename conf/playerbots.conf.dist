@@ -3886,13 +3886,14 @@ AiPlayerbot.CoaDataFiles = 1
 #                     Applied at the next start: turned off, the bots take their own names back.
 #                     Needs a client that shows two-word names (CoA client revision 8 or later).
 #                     To whisper a bot by typing its name: /w "Kegarink Bot" hello
-#        Default:     1 - on, the surname "Bot"
-#                     0 - off, no surname
+#                     From The Ashes takes one-word names of 12 letters only: 1 and 2 are read as 0.
+#        Default:     0 - off, no surname
+#                     1 - on, the surname "Bot"
 #                     2 - a family name, the same for a bot at every start, from
 #                         AiPlayerbot.CoaBotSurnameList ("Kegarink Ashford"); the SquidBots addon
 #                         then knows the bots by AiPlayerbot.CoaBotIdentify, on by itself.
 
-AiPlayerbot.CoaBotSurname = 1
+AiPlayerbot.CoaBotSurname = 0
 
 #    AiPlayerbot.CoaBotIdentify
 #        Description: Bots tell the SquidBots Lite addon that they are bots, without the "Bot" surname:
