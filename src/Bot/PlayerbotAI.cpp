@@ -639,8 +639,17 @@ void PlayerbotAI::UpdateAIGroupMaster()
             Reset(true);
             ResetStrategies();
         }
+        coaSeatRole = -1;
         return;
     }
+
+    // A Fleshweaver or Grovekeeper learns its role with its Dungeon Finder seat, after its strategies were set.
+    if (group->isLFGGroup() && IsCoaBot(bot))
+        if (int8 const role = int8(GetCoaRole(bot)); role != coaSeatRole)
+        {
+            coaSeatRole = role;
+            ResetStrategies();
+        }
 
     // Bot in BG, but master no longer part of a group: release master
     // Exclude alt and addclass bots as they rely on current (real player) master, security-wise.

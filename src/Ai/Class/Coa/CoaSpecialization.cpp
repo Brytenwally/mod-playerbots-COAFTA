@@ -46,6 +46,7 @@
 #include "World.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
+#include "AscensionDungeonRoles.h"
 #include "AscensionSpecialization.h"
 #include "AscensionCoATalentData.h"
 #include "AscensionCoATalentState.h"
@@ -291,7 +292,19 @@ CoaRole GetCoaRole(Player const* player)
     if (!player || !IsAscensionCustomClassId(player->getClass()))
         return CoaRole::Dps;
 
-    return RoleOf(GetAscensionActiveSpecialization(player));
+    uint32 const specialization = GetAscensionActiveSpecialization(player);
+    // Fleshweaver and Grovekeeper take a Dungeon Finder seat as healer or as damage: that seat is their role there.
+    if (AscensionDungeonRoles::For(specialization) == (AscensionDungeonRoles::Healer | AscensionDungeonRoles::Damage))
+        if (Group const* group = player->GetGroup(); group && group->isLFGGroup())
+            for (Group::MemberSlot const& slot : group->GetMemberSlots())
+                if (slot.guid == player->GetGUID())
+                {
+                    if (slot.roles & AscensionDungeonRoles::Healer)
+                        return CoaRole::Heal;
+                    if (slot.roles & AscensionDungeonRoles::Damage)
+                        return CoaRole::Dps;
+                }
+    return RoleOf(specialization);
 }
 
 CoaStyle GetCoaStyle(Player const* player)
@@ -1328,11 +1341,11 @@ bool RecruitCoaBot(Player* master, CoaRole role, std::string& message, uint8 cla
     return true;
 }
 
-bool CoaPrepareInvitedBot(Player* master, Player* bot, std::string& message)
+void CoaPrepareInvitedBot(Player* master, Player* bot, std::string& message)
 {
     message.clear();
     if (!sPlayerbotAIConfig.coaLiveInviteFinderLevel || !master || !bot || !IsRealPlayer(master))
-        return true;
+        return;
     uint32 const maxLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
     using CoaFinderLevelRules::Invited;
     Invited const what = CoaFinderLevelRules::ForInvite(
@@ -1341,16 +1354,18 @@ bool CoaPrepareInvitedBot(Player* master, Player* bot, std::string& message)
     uint32 const wasLevel = bot->GetLevel();
     message = CoaFinderLevelRules::Text(what, bot->GetName(), wasLevel, master->GetLevel(), maxLevel, CoaKeptLevelMode());
     if (what != Invited::Rebuild)
-        return what != Invited::Refuse;
+        return;
     // As a bot of the SquidBots bar: its own role kept, rebuilt at the player's level (only the finder's line counts).
     std::string error;
     if (!PrepareCoaRecruit(master, bot, GetCoaRole(bot), true, 255, error) || bot->GetLevel() == wasLevel)
     {
-        message = bot->GetName() + " is level " + std::to_string(wasLevel) + ": it declines, as " +
-                  CoaFinderLevelRules::Why(master->GetLevel(), maxLevel) + (error.empty() ? "." : " (" + error + ").");
-        return false;
+        // It joins all the same: only the Dungeon Finder stays closed to the group.
+        LOG_ERROR("playerbots", "coa: {} (level {}) could not be made ready for {}: {}", bot->GetName(), wasLevel,
+                  master->GetName(), error.empty() ? "its level did not change" : error);
+        message = bot->GetLevel() == wasLevel
+                      ? CoaFinderLevelRules::Text(Invited::Keep, bot->GetName(), wasLevel, master->GetLevel(), maxLevel, "")
+                      : "";
     }
-    return true;
 }
 
 void CoaAnnounceJoin(Player* bot, Player* master)

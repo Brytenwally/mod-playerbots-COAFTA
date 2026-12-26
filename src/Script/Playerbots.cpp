@@ -178,7 +178,8 @@ public:
         PLAYERHOOK_ON_PLAYER_JUST_DIED,
         PLAYERHOOK_ON_BEFORE_LOGOUT,
         PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
-        PLAYERHOOK_ON_BEFORE_PETITION_SIGN
+        PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
+        PLAYERHOOK_CAN_GROUP_INVITE
     }) {}
 
     // FTA: the next three stand in for the playerbots core's PlayerbotScript hooks (logout, kill task, petition).
@@ -207,6 +208,36 @@ public:
         // bots share accounts, so the same-account rule must not stop them from signing each other
         if (alreadySignedByAccount && PlayerbotsMgr::instance().GetPlayerbotAI(player) != nullptr)
             alreadySignedByAccount = false;
+    }
+
+    // Any random bot joins a player of its faction: one grouped with other bots only, or invited by a bot, is freed
+    // first, or the core answers "already in a group". Never from a battleground, a dungeon or a finder group.
+    bool OnPlayerCanGroupInvite(Player* player, std::string& membername) override
+    {
+        if (!IsRealPlayer(player) || sPlayerbotAIConfig.groupInvitationPermission < 2)
+            return true;
+        Player* bot = ObjectAccessor::FindPlayerByName(membername, false);
+        if (!bot || bot == player || !GET_PLAYERBOT_AI(bot) || !sRandomPlayerbotMgr.IsRandomBot(bot) ||
+            bot->GetTeamId() != player->GetTeamId() || bot->InBattleground() || !bot->IsInWorld() ||
+            bot->GetMap()->IsDungeon())
+            return true;
+        if (Group* own = player->GetGroup())
+            if (own->IsFull() || (!own->IsLeader(player->GetGUID()) && !own->IsAssistant(player->GetGUID())))
+                return true;
+
+        if (Group* invite = bot->GetGroupInvite())
+            if (Player* leader = ObjectAccessor::FindConnectedPlayer(invite->GetLeaderGUID());
+                !leader || !IsRealPlayer(leader))
+                bot->UninviteFromGroup();
+
+        if (Group* group = bot->GetGroup(); group && !group->isLFGGroup() && !group->isBGGroup() && !group->isBFGroup())
+        {
+            for (Group::MemberSlot const& slot : group->GetMemberSlots())
+                if (!sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
+                    return true;  // a player's group, online or not
+            bot->RemoveFromGroup();
+        }
+        return true;
     }
 
     // An alt on a gathering mission counts its deaths: it gives up at AiPlayerbot.Missions.MaxDeaths.

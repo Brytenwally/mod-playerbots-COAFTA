@@ -20,15 +20,17 @@ int main()
 
     assert(ForInvite(false, true, false) == Invited::Accept);
     assert(ForInvite(true, true, false) == Invited::Rebuild);
-    assert(ForInvite(true, true, true) == Invited::Refuse);
+    assert(ForInvite(true, true, true) == Invited::Keep);
     assert(ForInvite(true, false, false) == Invited::Warn);  // an alt is never changed
     assert(ForInvite(true, false, true) == Invited::Warn);
 
     assert(Text(Invited::Rebuild, "Roleon", 1, 18, 60, "") ==
            "Roleon was level 1: brought to your level, as the Dungeon Finder takes no one under level 15.");
-    assert(Text(Invited::Refuse, "Roleon", 1, 18, 60, "in self-found mode") ==
-           "Roleon is level 1 and bots keep their level in self-found mode: it declines, as the Dungeon Finder takes "
-           "no one under level 15.");
+    assert(Text(Invited::Keep, "Roleon", 1, 18, 60, "in self-found mode") ==
+           "Roleon is level 1 and bots keep their level in self-found mode: the Dungeon Finder takes no one under "
+           "level 15 in your group.");
+    assert(Text(Invited::Keep, "Roleon", 1, 18, 60, "") ==
+           "Roleon is level 1: the Dungeon Finder takes no one under level 15 in your group.");
     assert(Text(Invited::Warn, "Alisha", 58, 60, 60, "") ==
            "Alisha is level 58: the Dungeon Finder takes no one below your level in your group.");
     assert(Text(Invited::Accept, "Roleon", 18, 18, 60, "").empty());

@@ -19,6 +19,7 @@
 #include "CoaSpecialization.h"
 #include "CoaWildcard.h"
 #include "CoaReborn.h"
+#include "AscensionDungeonRoles.h"
 #include "AscensionSpecialization.h"
 
 using namespace lfg;
@@ -30,6 +31,11 @@ uint32 LfgJoinAction::GetRoles()
     // Conquest of Azeroth classes have no talent tabs: their role comes from the specialization.
     if (IsCoaBot(bot))
     {
+        // Fleshweaver and Grovekeeper queue as healer and as damage: they play the seat they get (GetCoaRole).
+        uint32 const roles = AscensionDungeonRoles::For(GetAscensionActiveSpecialization(bot));
+        if (IsAscensionCustomClassId(bot->getClass()) && roles == (PLAYER_ROLE_HEALER | PLAYER_ROLE_DAMAGE))
+            return roles;
+
         switch (GetCoaRole(bot))
         {
             case CoaRole::Tank: return PLAYER_ROLE_TANK;

@@ -4725,8 +4725,8 @@ AiPlayerbot.CoaLive.HealerDrinksWithGroup = 1
 #        Description: A random bot you invite by hand that would keep your group out of the Dungeon Finder (under
 #                     level 15 when you are 15 or more, or below your level at the level cap) is brought to your level
 #                     first, as the bots of the SquidBots bar are. On a realm where bots keep their level (self-found,
-#                     AiPlayerbot.CoaFreshStart.Enable) it declines and says why. Your own characters are never
-#                     changed: you are only told.
+#                     AiPlayerbot.CoaFreshStart.Enable) it joins as it is and you are told. Your own characters are
+#                     never changed either.
 #        Default:     1 (enabled)
 AiPlayerbot.CoaLive.InviteFinderLevel = 1
 

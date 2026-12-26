@@ -77,6 +77,10 @@ bool AcceptInvitationAction::AcceptNow()
     // Offered to this player by "lfg bot": it said yes already, whatever its own invitation rules.
     bool const offered = CoaLfgTakeOffer(bot, inviter);
 
+    // Waiting for a battleground or a dungeon on its own is no reason to turn a player down.
+    if (IsRealPlayer(inviter) && sRandomPlayerbotMgr.IsRandomBot(bot))
+        CoaLeaveBattlegroundQueues(bot);
+
     // Offered to someone else: it waits for that player's invitation.
     if (!offered && (CoaLfgOfferedToOther(bot, inviter) ||
                      !botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, inviter)))
@@ -93,17 +97,9 @@ bool AcceptInvitationAction::AcceptNow()
     if (!offered)
     {
         std::string message;
-        bool const accepts = CoaPrepareInvitedBot(inviter, bot, message);
+        CoaPrepareInvitedBot(inviter, bot, message);
         if (!message.empty() && inviter->GetSession())
             ChatHandler(inviter->GetSession()).SendSysMessage("|cffff8000[SquidBots]|r " + message);
-        if (!accepts)
-        {
-            WorldPacket data(SMSG_GROUP_DECLINE, 10);
-            data << bot->GetName();
-            inviter->SendDirectMessage(&data);
-            bot->UninviteFromGroup();
-            return false;
-        }
     }
 
     if (bot->isAFK() && !IsSelfBot(bot))

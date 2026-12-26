@@ -28,7 +28,7 @@ enum class Invited
 {
     Accept,   // nothing in the way
     Rebuild,  // a random bot: rebuilt at the player's level, as a bot of the bar
-    Refuse,   // a random bot on a realm where bots keep their level (self-found, fresh start): it declines
+    Keep,     // a random bot on a realm where bots keep their level (self-found, fresh start): it joins as it is
     Warn      // the player's own character: never changed, the player is told
 };
 
@@ -38,7 +38,7 @@ inline Invited ForInvite(bool blocks, bool randomBot, bool keepsLevel)
         return Invited::Accept;
     if (!randomBot)
         return Invited::Warn;
-    return keepsLevel ? Invited::Refuse : Invited::Rebuild;
+    return keepsLevel ? Invited::Keep : Invited::Rebuild;
 }
 
 inline std::string Why(uint32_t playerLevel, uint32_t maxLevel)
@@ -57,9 +57,9 @@ inline std::string Text(Invited what, std::string const& bot, uint32_t botLevel,
         case Invited::Rebuild:
             return bot + " was level " + std::to_string(botLevel) + ": brought to your level, as " +
                    Why(playerLevel, maxLevel) + ".";
-        case Invited::Refuse:
-            return level + " and bots keep their level " + keptMode + ": it declines, as " + Why(playerLevel, maxLevel) +
-                   ".";
+        case Invited::Keep:
+            return level + (keptMode.empty() ? "" : " and bots keep their level " + keptMode) + ": " +
+                   Why(playerLevel, maxLevel) + " in your group.";
         case Invited::Warn:
             return level + ": " + Why(playerLevel, maxLevel) + " in your group.";
         default:

@@ -720,6 +720,7 @@ protected:
     // to a master who turned bot whispers off.
     time_t lastCommandAt = 0;
     time_t lastMasterWakeAt = 0;
+    int8 coaSeatRole = -1;  // role of its Dungeon Finder seat its strategies were set for (Fleshweaver, Grovekeeper)
     CoaAckHush::Token coaAckHush;  // CoA Live: the next follow/stay acknowledgment is not whispered (HushNextAck)
     void OnMasterCommand(std::string const& filtered, Player* fromPlayer);
     bool greeting = false;
