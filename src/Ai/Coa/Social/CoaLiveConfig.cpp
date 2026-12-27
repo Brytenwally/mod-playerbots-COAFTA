@@ -66,8 +66,7 @@ void PlayerbotAIConfig::LoadCoaLiveConfig()
     coaLiveLegacyChat = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.LegacyChat", false);
     coaLiveHeavyRefreshPerTick = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.HeavyRefreshPerTick", 0);
     coaLiveMaintenanceSpread = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.MaintenanceSpread", true);
-    coaLiveTrainerDedup = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.TrainerDedup", false);
-    coaLiveTalentsPerUpdate = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.TalentsPerUpdate", 2);
+    coaLiveTalentsPerUpdate = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.TalentsPerUpdate", 0);
     coaLiveFarMapsAllow = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.FarMaps.Allow", false);
     // Hidden test key (not in the .conf.dist nor in the launcher): the channels speak as if a real player stood
     // in every capital, so a bench without a human can prove the Trade channel.

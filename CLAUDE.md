@@ -97,6 +97,13 @@ that a new SquidBots version merges.
   "points spent in the tree" rule; `RefusalFor` checks it, random bots do not.
 - `CommitAscensionTalents` (mod-coa-classes) stores the build and refreshes the talent window.
 
+## Speed of a bot build (measured on a 0.2 s world freeze per bot)
+
+- `BatchAscensionTalents` (mod-coa-classes): many talents, one progression check. Without it each talent costs about 2 ms.
+- `InitAvailableSpells` walks each trainer list once a round and reads other professions' rows once (it walked all 517
+  tradeskill trainer creatures, 24,000 rows, twice a build).
+- The "still to build" log line (every 5 minutes) gives the average ms of each step (`CoaBuildClock`): look there first.
+
 ## Checks
 
 - Rule tests, without a server: compile each `tests/*.cpp` alone with every folder of `src` as include path, C++20.

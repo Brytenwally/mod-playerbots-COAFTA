@@ -9,6 +9,7 @@
 #include "CoaBotRaces.h"
 #include "CoaBotControlRules.h"
 #include "CoaBotPool.h"
+#include "CoaBuildClock.h"
 #include "BroadcastHelper.h"
 #include "ChannelMgr.h"
 #include "CharacterCache.h"
@@ -568,6 +569,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
         return;
     }
 
+    CoaBuildClock clock(CoaBotPool::BuildsInPlace(bot->GetGUID().GetCounter()));
     PlayerbotsMgr::instance().AddPlayerbotData(bot, true);
     playerBots[bot->GetGUID()] = bot;
 
@@ -704,6 +706,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     }
 
     bot->SaveToDB(false, false);
+    clock.Step("the whole login");
     bool addClassBot = sRandomPlayerbotMgr.IsAccountType(accountId, 2);
     // Self-found: an addclass bot keeps its own level and gear.
     if (addClassBot && master && abs((int)master->GetLevel() - (int)bot->GetLevel()) > 3 &&

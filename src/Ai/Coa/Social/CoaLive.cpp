@@ -5252,8 +5252,7 @@ public:
         return true;
     }
 
-    // ".bot trainercheck": the random bots online that a trainer could still teach something (AiPlayerbot.CoaLive.
-    // TrainerDedup must leave the same share as without it).
+    // ".bot trainercheck": the random bots online that a trainer could still teach something.
     static bool HandleTrainerCheck(ChatHandler* handler)
     {
         uint32 bots = 0, behind = 0, spells = 0;

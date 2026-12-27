@@ -739,22 +739,25 @@ uint32 ApplyCoaTalents(Player* bot, uint32 maxRaises)
     // above what the build holds at this level goes back down, to 0 when the build has none of it yet.
     uint32 lowered = 0;
     std::string changes;
-    for (AscensionCompatData::CoATalentEntry const& entry : AscensionCompatData::CoATalentEntries)
+    BatchAscensionTalents(bot, [&]
     {
-        if (entry.ClassId != bot->getClass())
-            continue;
-        auto itr = std::find_if(wanted.begin(), wanted.end(),
-            [&entry](std::pair<uint32, uint8> const& w) { return w.first == entry.EntryId; });
-        uint32 const allowed = itr == wanted.end() ? 0 : itr->second;
-        uint32 const current = GetAscensionTalentRank(bot, entry.EntryId);
-        if (current <= allowed || coreGrants(entry.SpellIds[current - 1]) || wantedSpells.count(entry.SpellIds[current - 1]))
-            continue;
-        if (SetAscensionTalentRank(bot, entry.EntryId, allowed) && GetAscensionTalentRank(bot, entry.EntryId) < current)
+        for (AscensionCompatData::CoATalentEntry const& entry : AscensionCompatData::CoATalentEntries)
         {
-            ++lowered;
-            changes += " -" + std::to_string(entry.EntryId);
+            if (entry.ClassId != bot->getClass())
+                continue;
+            auto itr = std::find_if(wanted.begin(), wanted.end(),
+                [&entry](std::pair<uint32, uint8> const& w) { return w.first == entry.EntryId; });
+            uint32 const allowed = itr == wanted.end() ? 0 : itr->second;
+            uint32 const current = GetAscensionTalentRank(bot, entry.EntryId);
+            if (current <= allowed || coreGrants(entry.SpellIds[current - 1]) || wantedSpells.count(entry.SpellIds[current - 1]))
+                continue;
+            if (SetAscensionTalentRank(bot, entry.EntryId, allowed) && GetAscensionTalentRank(bot, entry.EntryId) < current)
+            {
+                ++lowered;
+                changes += " -" + std::to_string(entry.EntryId);
+            }
         }
-    }
+    });
     // The higher ranks of an ability taken away stay otherwise: the rank table learns rank 2+ from the
     // first one, and nothing removes them with it.
     uint32 orphans = 0;
@@ -769,26 +772,29 @@ uint32 ApplyCoaTalents(Player* bot, uint32 maxRaises)
     if (lowered)
         PlayerbotFactory::ReactivateHighestRanks(bot);
 
-    // Each raise is a full SynchronizeProgression of the core (2 to 5 ms): a bot rebuilt 40 levels higher made
-    // 30 to 50 of them in one go on the world thread. With a cap (AiPlayerbot.CoaLive.TalentsPerUpdate), the rest
-    // is raised on the bot's next updates, in the same order, to the same end.
+    // One check of the whole progression for all of them (2 to 5 ms, it was one after each). With a cap
+    // (AiPlayerbot.CoaLive.TalentsPerUpdate), the rest is raised on the bot's next updates, in the same order, to the
+    // same end.
     uint32 raised = 0;
     bool more = false;
-    for (auto const& [entryId, rank] : wanted)
+    BatchAscensionTalents(bot, [&]
     {
-        if (belowSpecialization || GetAscensionTalentRank(bot, entryId) >= rank)
-            continue;
-        if (maxRaises && raised >= maxRaises)
+        for (auto const& [entryId, rank] : wanted)
         {
-            more = true;
-            break;
+            if (belowSpecialization || GetAscensionTalentRank(bot, entryId) >= rank)
+                continue;
+            if (maxRaises && raised >= maxRaises)
+            {
+                more = true;
+                break;
+            }
+            if (SetAscensionTalentRank(bot, entryId, rank) && GetAscensionTalentRank(bot, entryId) >= rank)
+            {
+                ++raised;
+                changes += " +" + std::to_string(entryId);
+            }
         }
-        if (SetAscensionTalentRank(bot, entryId, rank) && GetAscensionTalentRank(bot, entryId) >= rank)
-        {
-            ++raised;
-            changes += " +" + std::to_string(entryId);
-        }
-    }
+    });
     {
         std::lock_guard<std::mutex> guard(pendingTalentsLock);
         if (more)

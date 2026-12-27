@@ -75,8 +75,8 @@ public:
     static void InitTalentsBySpecNo(Player* bot, int specNo, bool reset);
     static void InitTalentsByParsedSpecLink(Player* bot, std::vector<std::vector<uint32>> parsedSpecLink, bool reset);
     void InitAvailableSpells();
-    // The trainer spells InitAvailableSpells would still teach this bot now, without teaching them (the check of
-    // AiPlayerbot.CoaLive.TrainerDedup, ".bot trainercheck"). 0 when the class's trainers are not cached yet.
+    // The trainer spells InitAvailableSpells would still teach this bot now, without teaching them
+    // (".bot trainercheck"). 0 when the class's trainers are not cached yet.
     static uint32 CountTeachableSpells(Player* bot);
     static bool IsTrainerSpellAllowedForBot(Player* bot, Trainer::Trainer const* trainer,
                                              Trainer::Spell const* trainerSpell);
@@ -221,6 +221,7 @@ private:
     static bool IsPrimaryTradeSkill(uint16 skillId);
     static bool IsSecondaryTradeSkill(uint16 skillId);
     static uint16 GetTrainerSpellTradeSkill(Trainer::Spell const* trainerSpell);
+    static uint16 FindTrainerSpellTradeSkill(Trainer::Spell const* trainerSpell);  // the same, not remembered
     static bool IsGatheringTradeSkill(uint16 skillId);
     static bool IsCraftingTradeSkill(uint16 skillId);
     static uint32 GetProfessionStarterSpell(uint16 skillId);

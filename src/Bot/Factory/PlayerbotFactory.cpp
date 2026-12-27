@@ -6,6 +6,7 @@
 
 #include "PlayerbotFactory.h"
 #include "CoaBotPool.h"
+#include "CoaBuildClock.h"
 #include "CoaBotUpkeep.h"
 
 #include "CoaProfessionRules.h"
@@ -221,11 +222,8 @@ bool PlayerbotFactory::IsSecondaryTradeSkill(uint16 skillId)
     }
 }
 
-uint16 PlayerbotFactory::GetTrainerSpellTradeSkill(Trainer::Spell const* trainerSpell)
+uint16 PlayerbotFactory::FindTrainerSpellTradeSkill(Trainer::Spell const* trainerSpell)
 {
-    if (!trainerSpell)
-        return 0;
-
     auto getSpellTradeSkill = [](uint32 spellId) -> uint16
     {
         if (SpellLearnSkillNode const* learnSkill = sSpellMgr->GetSpellLearnSkill(spellId))
@@ -270,6 +268,18 @@ uint16 PlayerbotFactory::GetTrainerSpellTradeSkill(Trainer::Spell const* trainer
     }
 
     return 0;
+}
+
+uint16 PlayerbotFactory::GetTrainerSpellTradeSkill(Trainer::Spell const* trainerSpell)
+{
+    if (!trainerSpell)
+        return 0;
+    // Asked for thousands of rows at every build.
+    thread_local std::unordered_map<uint64, uint16> known;
+    auto const [itr, isNew] = known.try_emplace(uint64(trainerSpell->SpellId) << 32 | trainerSpell->ReqSkillLine, 0);
+    if (isNew)
+        itr->second = FindTrainerSpellTradeSkill(trainerSpell);
+    return itr->second;
 }
 
 bool PlayerbotFactory::IsTrainerSpellAllowedForBot(Player* bot, Trainer::Trainer const* trainer,
@@ -887,6 +897,7 @@ void PlayerbotFactory::Randomize(bool incremental)
     LOG_DEBUG("playerbots", "{} randomizing {} (level {} class = {})...", (incremental ? "Incremental" : "Full"),
              bot->GetName().c_str(), level, bot->getClass());
     // LOG_DEBUG("playerbots", "Preparing to {} randomize...", (incremental ? "incremental" : "full"));
+    CoaBuildClock clock(CoaBotPool::BuildsInPlace(bot->GetGUID().GetCounter()));
     uint32 oldLevel = bot->GetLevel();
     Prepare();
     LOG_DEBUG("playerbots", "Resetting player...");
@@ -920,10 +931,12 @@ void PlayerbotFactory::Randomize(bool incremental)
     bot->RemoveAllSpellCooldown();
     UnbindInstance();
 
+    clock.Step("reset");
     bot->GiveLevel(level);
     bot->InitStatsForLevel(true);
     UnequipAboveLevel(bot);
     CancelAuras();
+    clock.Step("level");
     // bot->SaveToDB(false, false);
     if (pmo)
         pmo->finish();
@@ -950,6 +963,7 @@ void PlayerbotFactory::Randomize(bool incremental)
             pmo->finish();
     }
 
+    clock.Step("quests");
     LOG_DEBUG("playerbots", "Initializing skills (step 1)...");
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Skills1");
     bot->LearnDefaultSkills();
@@ -958,6 +972,7 @@ void PlayerbotFactory::Randomize(bool incremental)
         pmo->finish();
 
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Spells1");
+    clock.Step("skills");
     LOG_DEBUG("playerbots", "Initializing spells (step 1)...");
     InitClassSpells();
     InitAvailableSpells();
@@ -965,6 +980,7 @@ void PlayerbotFactory::Randomize(bool incremental)
         pmo->finish();
 
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Talents");
+    clock.Step("spells");
     LOG_DEBUG("playerbots", "Initializing talents...");
     if (!incremental || !sPlayerbotAIConfig.equipAndSpecPersistence ||
         bot->GetLevel() < sPlayerbotAIConfig.equipAndSpecPersistenceLevel)
@@ -977,11 +993,15 @@ void PlayerbotFactory::Randomize(bool incremental)
         PlayerbotRepository::instance().Reset(botAI);
         // botAI->DoSpecificAction("auto talents");
         botAI->ResetStrategies(false);  // fix wrong stored strategy
+        clock.Step("strategies");
     }
+    // The whole build at once (the strategies may take a few entries only), before the gear is chosen for it.
+    ApplyCoaTalents(bot);
     if (pmo)
         pmo->finish();
 
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Spells2");
+    clock.Step("talents");
     LOG_DEBUG("playerbots", "Initializing spells (step 2)...");
     InitAvailableSpells();
     // A Wildcard Hero rolls its build up to the new level instead, before its gear is picked for it.
@@ -990,6 +1010,7 @@ void PlayerbotFactory::Randomize(bool incremental)
         pmo->finish();
 
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Reputation");
+    clock.Step("spells");
     LOG_DEBUG("playerbots", "Initializing reputation...");
     InitReputation();
     if (pmo)
@@ -1015,6 +1036,7 @@ void PlayerbotFactory::Randomize(bool incremental)
     //     pmo->finish();
 
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Equip");
+    clock.Step("mounts");
     LOG_DEBUG("playerbots", "Initializing equipmemt...");
     if (!incremental || !sPlayerbotAIConfig.equipAndSpecPersistence ||
         bot->GetLevel() < sPlayerbotAIConfig.equipAndSpecPersistenceLevel)
@@ -1035,6 +1057,7 @@ void PlayerbotFactory::Randomize(bool incremental)
     // }
 
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Bags");
+    clock.Step("gear");
     LOG_DEBUG("playerbots", "Initializing bags...");
     InitBags();
     // bot->SaveToDB(false, false);
@@ -1077,10 +1100,12 @@ void PlayerbotFactory::Randomize(bool incremental)
     // if (pmo)
     //     pmo->finish();
 
+    clock.Step("supplies");
     if (bot->GetLevel() >= sPlayerbotAIConfig.minEnchantingBotLevel)
     {
         ApplyEnchantAndGemsNew();
     }
+    clock.Step("enchants");
     // {
     // pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_EnchantTemplate");
     // LOG_INFO("playerbots", "Initializing enchant templates...");
@@ -1124,6 +1149,7 @@ void PlayerbotFactory::Randomize(bool incremental)
             pmo->finish();
     }
 
+    clock.Step("supplies and guild");
     if (!incremental)
     {
         bot->RemovePet(nullptr, PET_SAVE_AS_CURRENT, true);
@@ -1143,6 +1169,7 @@ void PlayerbotFactory::Randomize(bool incremental)
 
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Save");
     LOG_DEBUG("playerbots", "Saving to DB...");
+    clock.Step("pet");
     // --- CoA Economy ---
     // A random bot's starting gold, scaled by AiPlayerbot.CoaEconomy.BotStartGoldPercent (100: unchanged; below, a
     // rebuilt bot keeps the gold it holds).
@@ -1152,6 +1179,7 @@ void PlayerbotFactory::Randomize(bool incremental)
     bot->SetHealth(bot->GetMaxHealth());
     bot->SetPower(POWER_MANA, bot->GetMaxPower(POWER_MANA));
     bot->SaveToDB(false, false);
+    clock.Step("save");
     LOG_DEBUG("playerbots", "Initialization Done.");
     if (pmo)
         pmo->finish();
@@ -4222,80 +4250,61 @@ void PlayerbotFactory::InitAvailableSpells()
     std::vector<uint32> const trainerIds = trainerIdCache[bot->getClass()];
     cacheLock.unlock();
 
-    // CoA (AiPlayerbot.CoaLive.TrainerDedup): the cache holds creature entries, and the many creatures of one trainer
-    // (every class trainer of a class) walked the same spell list again and again. Each trainer is walked once per
-    // round, in the order it first appears; a round that teaches nothing ends it (the next ones would teach nothing
-    // either), never more rounds than the trainer had creatures: the spells taught are the same.
-    if (sPlayerbotAIConfig.coaLiveTrainerDedup)
-    {
-        std::vector<std::pair<Trainer::Trainer const*, uint32>> trainers;  // trainer -> creatures that share it
-        for (uint32 trainerId : trainerIds)
-        {
-            Trainer::Trainer const* trainer = RebornTrainerFor(sObjectMgr->GetTrainer(trainerId), bot);
-            if (!trainer)
-                continue;
-            auto it = std::find_if(trainers.begin(), trainers.end(), [trainer](auto const& t) { return t.first == trainer; });
-            if (it == trainers.end())
-                trainers.emplace_back(trainer, 1);
-            else
-                ++it->second;
-        }
-        uint32 rounds = 0;
-        for (auto const& t : trainers)
-            rounds = std::max(rounds, t.second);
-        for (uint32 round = 0; round < rounds; ++round)
-        {
-            bool taught = false;
-            for (auto const& [trainer, creatures] : trainers)
-            {
-                if (round >= creatures)
-                    continue;
-                for (auto& spell : trainer->GetSpells())
-                {
-                    Trainer::Spell const* trainerSpell = trainer->GetSpell(spell.SpellId);
-                    if (!trainerSpell || !IsTrainerSpellAllowedForBot(bot, trainer, trainerSpell) ||
-                        !trainer->CanTeachSpell(bot, trainerSpell))
-                        continue;
-                    if (trainerSpell->IsCastable())
-                        bot->CastSpell(bot, trainerSpell->SpellId, true);
-                    else
-                        bot->learnSpell(trainerSpell->SpellId, false);
-                    taught = true;
-                }
-            }
-            if (!taught)
-                break;
-        }
-        ForgetStockTwins(bot);
-        return;
-    }
-
+    // The cache holds creature entries, and the creatures of one trainer share its list (517 tradeskill trainers in the
+    // world, 102 lists): each list is walked once a round. A round that teaches nothing ends it (the next ones would
+    // teach nothing either), and there are never more rounds than the trainer has creatures.
+    std::vector<std::pair<Trainer::Trainer const*, uint32>> trainers;  // trainer -> creatures that share it
+    std::unordered_map<Trainer::Trainer const*, std::size_t> places;
     for (uint32 trainerId : trainerIds)
     {
         // A Warcraft Reborn character is taught the Reborn rows the core serves it at the trainer.
         Trainer::Trainer const* trainer = RebornTrainerFor(sObjectMgr->GetTrainer(trainerId), bot);
         if (!trainer)
             continue;
+        auto const [place, isNew] = places.try_emplace(trainer, trainers.size());
+        if (isNew)
+            trainers.emplace_back(trainer, 1);
+        else
+            ++trainers[place->second].second;
+    }
 
-        for (auto& spell : trainer->GetSpells())
+    // A bot whose professions are chosen is offered the same rows in every round: the other professions' (nearly all of
+    // them) are read once.
+    bool const settled = !sRandomPlayerbotMgr.IsRandomBot(bot) ||
+                         IsPrimaryTradeSkill(sRandomPlayerbotMgr.GetValue(bot, "firstSkill")) ||
+                         IsPrimaryTradeSkill(sRandomPlayerbotMgr.GetValue(bot, "secondSkill"));
+    struct Row
+    {
+        Trainer::Trainer const* trainer;
+        Trainer::Spell const* spell;
+        uint32 rounds;
+    };
+    std::vector<Row> rows;
+    uint32 rounds = 0;
+    for (auto const& [trainer, creatures] : trainers)
+    {
+        rounds = std::max(rounds, creatures);
+        for (Trainer::Spell const& spell : trainer->GetSpells())
+            if (!settled || IsTrainerSpellAllowedForBot(bot, trainer, &spell))
+                rows.push_back({ trainer, &spell, creatures });
+    }
+
+    for (uint32 round = 0; round < rounds; ++round)
+    {
+        bool taught = false;
+        for (Row const& row : rows)
         {
-            // simplified version of Trainer::TeachSpell method
-
-            Trainer::Spell const* trainerSpell = trainer->GetSpell(spell.SpellId);
-            if (!trainerSpell)
+            if (round >= row.rounds || (!settled && !IsTrainerSpellAllowedForBot(bot, row.trainer, row.spell)) ||
+                !row.trainer->CanTeachSpell(bot, row.spell))
                 continue;
-
-            if (!IsTrainerSpellAllowedForBot(bot, trainer, trainerSpell))
-                continue;
-
-            if (!trainer->CanTeachSpell(bot, trainerSpell))
-                continue;
-
-            if (trainerSpell->IsCastable())
-                bot->CastSpell(bot, trainerSpell->SpellId, true);
+            if (row.spell->IsCastable())
+                bot->CastSpell(bot, row.spell->SpellId, true);
             else
-                bot->learnSpell(trainerSpell->SpellId, false);
+                bot->learnSpell(row.spell->SpellId, false);
+            taught = true;
         }
+        if (!taught)
+            break;
     }
     ForgetStockTwins(bot);
 }

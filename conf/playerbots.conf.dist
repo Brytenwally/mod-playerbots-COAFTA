@@ -4243,24 +4243,13 @@ AiPlayerbot.CoaLive.LegacyChat = 0
 AiPlayerbot.CoaLive.TradeMessagesPerMinute = 1
 
 #    AiPlayerbot.CoaLive.TalentsPerUpdate
-#        Description: Performance. A random bot of a CoA class rebuilt at a new level takes at most
-#                     this many talent entries at once, then the rest a few a second on its own
-#                     updates, in the same order: the same talents in the end, without a 200 ms
-#                     pause of the world for each rebuild (each entry makes the core check the
-#                     whole Character Advancement again).
-#        Default:     2 - two entries now, the rest two a second (95 -> 10 ms a rebuild)
-#                     0 - all at once, as before
+#        Description: Performance. A random bot of a CoA class that gains levels takes at most this
+#                     many talent entries at once, then the rest a few a second on its own updates, in
+#                     the same order: the same talents in the end. All at once is now cheap (the core
+#                     checks the whole Character Advancement once after the last one).
+#        Default:     0 - all at once
 
-AiPlayerbot.CoaLive.TalentsPerUpdate = 2
-
-#    AiPlayerbot.CoaLive.TrainerDedup
-#        Description: Performance. When a bot is rebuilt or refreshed, each trainer's spell list is
-#                     read once a round instead of once for every creature of that trainer (all the
-#                     class trainers of a class share one list). The bots learn the same spells.
-#        Default:     0 - as before
-#                     1 - on
-
-AiPlayerbot.CoaLive.TrainerDedup = 0
+AiPlayerbot.CoaLive.TalentsPerUpdate = 0
 
 #    AiPlayerbot.CoaLive.MaintenanceSpread
 #        Description: Performance. A random bot's level-up maintenance (new spells, a teleport to

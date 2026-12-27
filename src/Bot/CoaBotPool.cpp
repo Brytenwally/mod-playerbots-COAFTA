@@ -11,6 +11,7 @@
 #include "CoaArenaTeams.h"
 #include "CoaBotPoolRules.h"
 #include "CoaBotRaces.h"
+#include "CoaBuildClock.h"
 #include "CoaMissionMgr.h"
 #include "CoaSpecialization.h"
 #include "CoaWorldBots.h"
@@ -114,6 +115,7 @@ uint32 buildCredit = 0;
 time_t nextPass = 0;
 time_t nextSync = 0;
 time_t nextReport = 0;
+uint32 builtSinceReport = 0;  // by the pool itself, for CoaBuildClock's averages
 bool buildReported = true;
 
 std::mt19937& Rng()
@@ -753,14 +755,18 @@ void Build(time_t now, uint32 diff)
         if (!buildReported && building.empty())
         {
             buildReported = true;
-            LOG_INFO("playerbots", "Bot pool: every bot is built");
+            LOG_INFO("playerbots", "Bot pool: every bot is built. The last {}, in ms each: {}", builtSinceReport,
+                     CoaBuildClock::Report(builtSinceReport));
+            builtSinceReport = 0;
         }
         return;
     }
     if (now >= nextReport)
     {
         if (nextReport)
-            LOG_INFO("playerbots", "Bot pool: {} bots still to build", toBuild.size());
+            LOG_INFO("playerbots", "Bot pool: {} bots still to build. The last {}, in ms each: {}", toBuild.size(),
+                     builtSinceReport, CoaBuildClock::Report(builtSinceReport));
+        builtSinceReport = 0;
         nextReport = now + 5 * MINUTE;
     }
 
@@ -941,6 +947,8 @@ void OnBotLogin(Player* bot)
     slot->built = true;
     SaveSlot(id, *slot);
     sRandomPlayerbotMgr.CoaPrepareArenaGear(bot);
+    if (building.contains(id))
+        ++builtSinceReport;
 }
 
 void Update(uint32 diff)
