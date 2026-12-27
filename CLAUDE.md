@@ -97,6 +97,12 @@ that a new SquidBots version merges.
   "points spent in the tree" rule; `RefusalFor` checks it, random bots do not.
 - `CommitAscensionTalents` (mod-coa-classes) stores the build and refreshes the talent window.
 
+## Tables FTA does not have
+
+A query on a missing table or column (MySQL errors 1146, 1054) stops the server. CoA core tables (`character_appearance`,
+`account_appearance_collection`, ...) must be looked up in `information_schema` first, as `CoaCompanionLootCompat.cpp`
+does. FTA's wardrobe is mod-transmog (`custom_transmogrification*`, `account_transmog*`).
+
 ## Speed of a bot build (measured on a 0.2 s world freeze per bot)
 
 - `BatchAscensionTalents` (mod-coa-classes): many talents, one progression check. Without it each talent costs about 2 ms.

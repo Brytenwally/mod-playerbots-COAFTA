@@ -293,7 +293,11 @@ namespace
             }
         }
 
-        if (QueryResult result = CharacterDatabase.Query("SELECT DISTINCT `guid` FROM `character_appearance`"))
+        // Only the CoA core has the table, and asking for a missing one stops the server.
+        bool const hasTable = CharacterDatabase.Query("SELECT 1 FROM information_schema.tables WHERE "
+                                                      "table_schema = DATABASE() AND table_name = 'character_appearance'") != nullptr;
+        if (QueryResult result = hasTable ? CharacterDatabase.Query("SELECT DISTINCT `guid` FROM `character_appearance`")
+                                          : nullptr)
         {
             do
             {

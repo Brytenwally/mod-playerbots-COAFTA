@@ -41,8 +41,25 @@ struct Appearances
 std::mutex cacheLock;
 std::unordered_map<ObjectGuid::LowType, Appearances> cache;
 
+// The wardrobe of the CoA core (mod-ascension). From The Ashes has a transmog of its own and none of these tables: asking
+// for one stops the server (error 1146).
+bool HasWardrobe()
+{
+    static bool const has = []()
+    {
+        QueryResult result = CharacterDatabase.Query(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND "
+            "table_name IN ('character_appearance', 'account_appearance_collection')");
+        return result && result->Fetch()[0].Get<uint64>() == 2;
+    }();
+    return has;
+}
+
 Appearances Read(Player const* player)
 {
+    if (!HasWardrobe())
+        return {};
+
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     {
         std::lock_guard<std::mutex> guard(cacheLock);
