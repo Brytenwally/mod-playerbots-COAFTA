@@ -89,6 +89,8 @@ struct Want
 
 constexpr char const* EVENT_SLOT = "pool";         // value: level + role * 256 + built * 65536
 constexpr char const* EVENT_PLAN = "poolPlan";     // bot 0: Rules::Signature
+constexpr char const* EVENT_GEAR = "poolGear";     // bot 0: PackLimit, what the bots were geared under
+constexpr char const* EVENT_ARENA = "poolArena";   // bot 0: CoaArenaTeams::Signature
 constexpr uint32 LOGINS_PER_SECOND = 3;
 constexpr time_t PASS_SECONDS = 5;
 constexpr time_t LOGIN_TIMEOUT = 90;               // a call that never got in the world
@@ -137,6 +139,20 @@ void SaveRows(std::string const& rows)
 
 void SaveSlot(uint32 bot, Slot const& slot) { SaveRows(Row(bot, EVENT_SLOT, Pack(slot))); }
 
+CoaBotPool::GearLimit RandomLimit()
+{
+    return { uint32(std::max(1, sPlayerbotAIConfig.randomGearQualityLimit)),
+             uint32(std::max(0, sPlayerbotAIConfig.randomGearScoreLimit)) };
+}
+
+CoaBotPool::GearLimit PoolLimit()
+{
+    return { uint32(std::max(1, sPlayerbotAIConfig.autoGearQualityLimit)),
+             uint32(std::max(0, sPlayerbotAIConfig.autoGearScoreLimit)) };
+}
+
+uint32 PackLimit(CoaBotPool::GearLimit const& limit) { return limit.quality | limit.itemLevel << 8; }
+
 Slot* Find(uint32 bot)
 {
     auto const itr = slots.find(bot);
@@ -174,15 +190,21 @@ void Load()
     // Kept from the starts before, unless the settings they were given under changed.
     std::unordered_map<uint32, uint32> stored;
     uint32 storedSignature = 0;
+    uint32 storedGear = PackLimit(RandomLimit());  // the limits of the versions that kept none
+    uint32 storedArena = 0;
     if (QueryResult result = PlayerbotsDatabase.Query(
-            "SELECT bot, event, value FROM playerbots_random_bots WHERE owner = 0 AND event IN ('{}', '{}')",
-            EVENT_SLOT, EVENT_PLAN))
+            "SELECT bot, event, value FROM playerbots_random_bots WHERE owner = 0 AND event IN ('{}', '{}', '{}', '{}')",
+            EVENT_SLOT, EVENT_PLAN, EVENT_GEAR, EVENT_ARENA))
     {
         do
         {
             Field* fields = result->Fetch();
             if (fields[1].Get<std::string>() == EVENT_PLAN)
                 storedSignature = fields[2].Get<uint32>();
+            else if (fields[1].Get<std::string>() == EVENT_GEAR)
+                storedGear = fields[2].Get<uint32>();
+            else if (fields[1].Get<std::string>() == EVENT_ARENA)
+                storedArena = fields[2].Get<uint32>();
             else
                 stored[fields[0].Get<uint32>()] = fields[2].Get<uint32>();
         } while (result->NextRow());
@@ -227,6 +249,15 @@ void Load()
     for (auto const& [team, member] : members)
         factions[team].push_back(member);
 
+    // Other gear limits: the bots they mean something to are built again.
+    uint32 const gear = PackLimit(PoolLimit());
+    uint32 const epicLevel = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaEpicGearMinLevel", 60);
+    auto const sameGear = [&](uint32 level)
+    {
+        return Rules::GearKey(level, storedGear & 0xFF, storedGear >> 8, epicLevel) ==
+               Rules::GearKey(level, gear & 0xFF, gear >> 8, epicLevel);
+    };
+
     slots.clear();
     toBuild.clear();
     std::string rows;
@@ -245,7 +276,7 @@ void Load()
             // A bot already built for the place it gets again stays as it is.
             auto const known = stored.find(member.guid);
             slot.built = known != stored.end() && (known->second & 0xFFFF) == (Pack(slot) & 0xFFFF) &&
-                         (known->second >> 16 & 1);
+                         (known->second >> 16 & 1) && sameGear(slot.level);
             if (!slot.built)
                 toBuild.push_back(member.guid);
             if (known == stored.end() || known->second != Pack(slot))
@@ -262,6 +293,8 @@ void Load()
     }
     if (!samePlan)
         rows += (rows.empty() ? "" : ",") + Row(0, EVENT_PLAN, signature);
+    rows += (rows.empty() ? "" : ",") + Row(0, EVENT_GEAR, gear);
+    rows += "," + Row(0, EVENT_ARENA, CoaArenaTeams::Signature());
     if (!rows.empty())
         SaveRows(rows);
 
@@ -270,7 +303,7 @@ void Load()
         for (Rules::Member const& member : factions[team])
             if (member.level == plan.maxLevel)
                 topBots[team].push_back({ member.guid, member.classId, member.role });
-    CoaArenaTeams::Sync(topBots, plan.maxLevel);
+    CoaArenaTeams::Sync(std::move(topBots), plan.maxLevel, storedArena != CoaArenaTeams::Signature());
 
     std::shuffle(toBuild.begin(), toBuild.end(), Rng());
     // Taken from the end: the arena teams first, a team needs all its members.
@@ -833,12 +866,14 @@ uint32 Allowance()
     return Enabled() ? uint32(building.size()) + (settings.onDemand ? settings.extraBots : 0) : 0;
 }
 
+GearLimit GearLimitOf(uint32 bot) { return Find(bot) ? PoolLimit() : RandomLimit(); }
+
 bool IsCalled(uint32 bot) { return calls.contains(bot); }
 
 bool CanCall(uint32 bot)
 {
     Slot const* slot = Find(bot);
-    if (!slot || !slot->built || calls.contains(bot) || resting.contains(bot))
+    if (!slot || !slot->built || calls.contains(bot) || pendingCalls.contains(bot) || resting.contains(bot))
         return false;
     if (Player* player = sRandomPlayerbotMgr.GetPlayerBot(GuidOf(bot)))
         return sRandomPlayerbotMgr.IsRandomBot(player) && IsIdle(player);

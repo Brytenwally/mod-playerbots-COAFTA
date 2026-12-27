@@ -5,6 +5,7 @@
  */
 
 #include "PlayerbotFactory.h"
+#include "CoaBotPool.h"
 #include "CoaBotUpkeep.h"
 
 #include "CoaProfessionRules.h"
@@ -610,12 +611,9 @@ PlayerbotFactory::PlayerbotFactory(Player* bot, uint32 level, uint32 itemQuality
     botAI = GET_PLAYERBOT_AI(bot);
     if (!this->itemQuality)
     {
-        uint32 gs = sPlayerbotAIConfig.randomGearScoreLimit == 0
-                        ? 0
-                        : PlayerbotFactory::CalcMixedGearScore(sPlayerbotAIConfig.randomGearScoreLimit,
-                                                               sPlayerbotAIConfig.randomGearQualityLimit);
-        this->itemQuality = sPlayerbotAIConfig.randomGearQualityLimit;
-        this->gearScoreLimit = gs;
+        CoaBotPool::GearLimit const limit = CoaBotPool::GearLimitOf(bot->GetGUID().GetCounter());
+        this->itemQuality = limit.quality;
+        this->gearScoreLimit = limit.itemLevel ? PlayerbotFactory::CalcMixedGearScore(limit.itemLevel, limit.quality) : 0;
     }
 
     // Epic gear is for the bots at the top level only: below it they keep to rare. Every way of gearing a bot comes

@@ -61,6 +61,9 @@ that a new SquidBots version merges.
   `EnsureCoaSpecialization`. Afterwards `Randomize` only renews it. Unbuilt bots log in a few at a time to be built.
 - `Update` runs on the world thread before `RandomPlayerbotMgr::UpdateAI`. Every 5 s with a real player in a queue: seats
   missing, less the bots queued or called, then idle bots online, then logins, each after an idle bot logs out.
+- Gear limits: `CoaBotPool::GearLimitOf` (the autogear limits for pool bots, `RandomGear*` for others), read by the
+  `PlayerbotFactory` constructor and `CoaUpdateGear`. `poolGear` on bot 0: the limits they were built under; on a change
+  `Rules::GearKey` tells which bots are built again. Arena members' PvP set follows the rating instead.
 - `MaxLevelPercent` is the share at the top level; the others are spread evenly below it.
 - With the pool on, `RandomBotLevelMgr` (level brackets and resets) does nothing.
 - With `MaxRandomBots = 0` the pool is built, but nobody can make room: queues need `OnDemand.ExtraBots`.
@@ -69,8 +72,13 @@ that a new SquidBots version merges.
 ### Its arena teams (2026-12-26, not yet tried in game)
 
 `src/Bot/CoaArenaTeams.{h,cpp}`, rules in `CoaArenaTeamRules.h` (test: `tests/coa_arena_team_rules.cpp`), options
-`BotPool.ArenaTeams{2v2,3v3,5v5}`.
+`BotPool.ArenaTeams` (1 or 0).
 
+- A bot is in one team of each type at most, members within `Reach()` (10 %, at least 100) of each other. `Rate` spreads
+  healers and damage dealers evenly over the range, `Form` founds all it can; tanks and bots nobody fits with stay out. A
+  bot plays for one team at a time (`busy` in `Pass`, `pendingCalls` in `CanCall`). A rating of 0 means "start rating" to the core.
+- The names of the database run out at about 300 teams: `NewName` makes more.
+- `poolArena` on bot 0: `Signature()` of the rating range, a change founds all teams anew.
 - `Sync` runs after each reading of the pool: keeps valid teams, disbands the other bot teams, founds the missing ones.
   `ArenaTeam::Create` needs its captain online, so new teams are written to the database and loaded from it.
 - `Pass` (every 5 s, from the pool's): a real team in a rated queue at the bots' bracket gets one `Match`: gather (calls

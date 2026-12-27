@@ -64,7 +64,7 @@ struct Waiting
 
 constexpr time_t GATHER_TIMEOUT = 180;
 
-std::array<uint32, 3> wanted{};              // by Rules::TYPES
+bool enabled = true;
 std::unordered_map<uint32, BotTeam> teams;   // by arena team id
 std::unordered_set<uint32> memberSet;
 std::map<uint32, Match> matches;             // by arena team id
@@ -101,33 +101,62 @@ void Add(ArenaTeam* team)
     teams[team->GetId()] = std::move(entry);
 }
 
+// The names of the database first, about 300, then made up ones. Empty: none left.
+std::string NewName(std::unordered_set<std::string>& taken)
+{
+    static constexpr std::array<char const*, 24> first = {
+        "Crimson", "Silent", "Broken", "Burning", "Frozen", "Savage", "Hollow", "Golden", "Restless", "Fallen", "Iron",
+        "Howling", "Shattered", "Wicked", "Ancient", "Roaring", "Hidden", "Vengeful", "Mighty", "Drunken", "Lucky",
+        "Forgotten", "Thundering", "Merciless" };
+    static constexpr std::array<char const*, 24> second = {
+        "Blades", "Wolves", "Ravens", "Fists", "Shields", "Serpents", "Murlocs", "Ogres", "Gladiators", "Champions",
+        "Shadows", "Flames", "Hunters", "Reavers", "Giants", "Spirits", "Dragons", "Lions", "Outcasts", "Duelists",
+        "Warlords", "Storms", "Skulls", "Raptors" };
+    if (RandomPlayerbotFactory::CoaArenaTeamNamesLeft())
+        if (std::string name = RandomPlayerbotFactory::CreateRandomArenaTeamName(); taken.insert(name).second)
+            return name;
+    std::size_t const start = urand(0, uint32(first.size() * second.size()) - 1);
+    for (std::size_t i = 0; i < first.size() * second.size(); ++i)
+    {
+        std::size_t const n = (start + i) % (first.size() * second.size());
+        std::string const name = std::string(first[n / second.size()]) + " " + second[n % second.size()];
+        if (!sArenaTeamMgr->GetArenaTeamByName(name) && taken.insert(name).second)
+            return name;
+    }
+    return "";
+}
+
 // The core only founds a team for a captain who is online: these are written to the database, then loaded from it
 // as at the server's start.
-void Found(std::vector<Rules::Team> const& founded, std::vector<uint32> const& ratings)
+void Found(std::vector<Rules::Team> const& founded)
 {
+    std::unordered_set<std::string> names;
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     std::string ids;
     for (std::size_t i = 0; i < founded.size(); ++i)
     {
-        std::string name = RandomPlayerbotFactory::CreateRandomArenaTeamName();
+        std::string name = NewName(names);
         if (name.empty())
+        {
+            LOG_WARN("playerbots", "Bot pool: no names left for {} arena teams", founded.size() - i);
             break;
+        }
         CharacterDatabase.EscapeString(name);
         Rules::Team const& team = founded[i];
         uint32 const id = sArenaTeamMgr->GenerateArenaTeamId();
         trans->Append(Acore::StringFormat(
             "INSERT INTO arena_team (arenaTeamId, name, captainGuid, type, rating, backgroundColor, emblemStyle, "
             "emblemColor, borderStyle, borderColor) VALUES ({}, '{}', {}, {}, {}, {}, {}, {}, {}, {})",
-            id, name, team.members.front(), uint32(team.type), ratings[i], urand(0xFF000000, 0xFFFFFFFF), urand(0, 101),
+            id, name, team.members.front(), uint32(team.type), team.rating, urand(0xFF000000, 0xFFFFFFFF), urand(0, 101),
             urand(0xFF000000, 0xFFFFFFFF), urand(0, 5), urand(0xFF000000, 0xFFFFFFFF)));
         for (uint32 const bot : team.members)
         {
             trans->Append(Acore::StringFormat(
                 "INSERT INTO arena_team_member (arenaTeamId, guid, personalRating) VALUES ({}, {}, {})", id, bot,
-                ratings[i]));
+                team.rating));
             trans->Append(Acore::StringFormat(
                 "REPLACE INTO character_arena_stats (guid, slot, matchMakerRating, maxMMR) VALUES ({}, {}, {}, {})",
-                bot, uint32(ArenaTeam::GetSlotByType(team.type)), ratings[i], ratings[i]));
+                bot, uint32(ArenaTeam::GetSlotByType(team.type)), team.rating, team.rating));
         }
         ids += (ids.empty() ? "" : ",") + std::to_string(id);
     }
@@ -371,10 +400,8 @@ namespace CoaArenaTeams
 {
 void LoadConfig()
 {
-    bool const off = sPlayerbotAIConfig.deleteRandomBotArenaTeams;
-    wanted[0] = off ? 0 : sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.ArenaTeams2v2", 30);
-    wanted[1] = off ? 0 : sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.ArenaTeams3v3", 30);
-    wanted[2] = off ? 0 : sConfigMgr->GetOption<uint32>("AiPlayerbot.BotPool.ArenaTeams5v5", 20);
+    enabled = !sPlayerbotAIConfig.deleteRandomBotArenaTeams &&
+              sConfigMgr->GetOption<bool>("AiPlayerbot.BotPool.ArenaTeams", true);
 }
 
 void Clear()
@@ -387,18 +414,23 @@ void Clear()
     unanswered.clear();
 }
 
-void Sync(std::array<std::vector<CoaArenaTeamRules::Fighter>, 2> const& topBots, uint32 topLevel)
+uint32 Signature()
+{
+    return 1 + uint32(sPlayerbotAIConfig.randomBotArenaTeamMinRating) +
+           uint32(sPlayerbotAIConfig.randomBotArenaTeamMaxRating) * 5000;
+}
+
+void Sync(std::array<std::vector<CoaArenaTeamRules::Fighter>, 2> topBots, uint32 topLevel, bool anew)
 {
     teams.clear();
     memberSet.clear();
     unanswered.clear();
     level = topLevel;
-    std::unordered_map<uint32, std::pair<uint8, uint8>> places;  // faction, role
+    std::unordered_map<uint32, std::pair<uint8, Rules::Fighter*>> places;  // with the faction
     for (uint8 faction = 0; faction < 2; ++faction)
-        for (Rules::Fighter const& fighter : topBots[faction])
-            places[fighter.guid] = { faction, fighter.role };
+        for (Rules::Fighter& fighter : topBots[faction])
+            places[fighter.guid] = { faction, &fighter };
 
-    std::array<std::vector<uint32>, 3> ratings;
     std::vector<uint32> ids;
     std::vector<uint32> disband;
     for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
@@ -416,25 +448,29 @@ void Sync(std::array<std::vector<CoaArenaTeamRules::Fighter>, 2> const& topBots,
                     sCharacterCache->GetCharacterAccountIdByGuid(member.Guid));
             }))
             continue;
-        std::size_t const index = std::size_t(type - Rules::TYPES.begin());
-        bool keep = ratings[index].size() < wanted[index] && team->GetMembersSize() == team->GetType();
+        bool keep = enabled && !anew && team->GetMembersSize() == team->GetType();
         int32 faction = -1;
         for (ArenaTeamMember const& member : team->GetMembers())
         {
             auto const place = places.find(member.Guid.GetCounter());
-            keep = keep && place != places.end() && place->second.second != CoaBotPoolRules::ROLE_TANK &&
-                   (faction < 0 || faction == place->second.first) && !memberSet.contains(member.Guid.GetCounter());
+            keep = keep && place != places.end() && Rules::Fights(*place->second.second) &&
+                   (faction < 0 || faction == place->second.first);
             if (keep)
                 faction = place->second.first;
         }
         // One playing or called stays as it is until the next reading.
-        if (matches.contains(id) || keep)
+        if (!matches.contains(id) && !keep)
         {
-            ratings[index].push_back(team->GetRating());
-            Add(team);
-        }
-        else
             disband.push_back(id);
+            continue;
+        }
+        Add(team);
+        for (ArenaTeamMember const& member : team->GetMembers())
+            if (auto const place = places.find(member.Guid.GetCounter()); place != places.end())
+            {
+                place->second.second->rated = true;
+                place->second.second->rating = std::max(place->second.second->rating, team->GetRating());
+            }
     }
     for (uint32 const id : disband)
         if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(id))
@@ -443,49 +479,30 @@ void Sync(std::array<std::vector<CoaArenaTeamRules::Fighter>, 2> const& topBots,
             delete team;
         }
 
-    // The bots without a team, those a player took in theirs left out.
-    std::array<std::vector<Rules::Fighter>, 2> open;
-    for (uint8 faction = 0; faction < 2; ++faction)
-        for (Rules::Fighter const& fighter : topBots[faction])
-            if (std::none_of(Rules::TYPES.begin(), Rules::TYPES.end(), [&fighter](uint8 type)
-                {
-                    return sCharacterCache->GetCharacterArenaTeamIdByGuid(GuidOf(fighter.guid),
-                                                                          ArenaTeam::GetSlotByType(type)) != 0;
-                }))
-                open[faction].push_back(fighter);
-    std::array<uint32, 3> missing{};
-    for (std::size_t i = 0; i < missing.size(); ++i)
-        missing[i] = wanted[i] - std::min<uint32>(wanted[i], uint32(ratings[i].size()));
-    std::vector<Rules::Team> const founded = Rules::Form(open, missing);
-
-    std::array<uint32, 3> count{};
-    for (Rules::Team const& team : founded)
-        ++count[std::find(Rules::TYPES.begin(), Rules::TYPES.end(), team.type) - Rules::TYPES.begin()];
-    std::array<std::vector<uint32>, 3> openRatings;
-    for (std::size_t i = 0; i < openRatings.size(); ++i)
-    {
-        openRatings[i] = Rules::OpenRatings(ratings[i], uint32(ratings[i].size()) + count[i],
-                                            sPlayerbotAIConfig.randomBotArenaTeamMinRating,
-                                            sPlayerbotAIConfig.randomBotArenaTeamMaxRating);
-        std::shuffle(openRatings[i].begin(), openRatings[i].end(), Rng());
-    }
-    std::vector<uint32> given;
-    for (Rules::Team const& team : founded)
-    {
-        std::vector<uint32>& from =
-            openRatings[std::find(Rules::TYPES.begin(), Rules::TYPES.end(), team.type) - Rules::TYPES.begin()];
-        given.push_back(from.back());
-        from.pop_back();
-    }
+    std::vector<Rules::Team> founded;
+    if (enabled)
+        for (std::vector<Rules::Fighter>& bots : topBots)
+        {
+            // The core allows a character one team of each type; a player's team counts as well.
+            for (Rules::Fighter& bot : bots)
+                for (std::size_t t = 0; t < Rules::TYPES.size(); ++t)
+                    bot.taken[t] = sCharacterCache->GetCharacterArenaTeamIdByGuid(
+                                       GuidOf(bot.guid), ArenaTeam::GetSlotByType(Rules::TYPES[t])) != 0;
+            uint32 const low = uint32(sPlayerbotAIConfig.randomBotArenaTeamMinRating);
+            uint32 const high = uint32(sPlayerbotAIConfig.randomBotArenaTeamMaxRating);
+            Rules::Rate(bots, low, high);
+            std::vector<Rules::Team> const made = Rules::Form(bots, high - low);
+            founded.insert(founded.end(), made.begin(), made.end());
+        }
     if (!founded.empty())
-        Found(founded, given);
+        Found(founded);
 
-    LOG_INFO("playerbots", "Bot pool: {} arena teams ({} new, {} old ones disbanded)", teams.size(), founded.size(),
-             disband.size());
-    if (founded.size() < missing[0] + missing[1] + missing[2])
-        LOG_WARN("playerbots", "Bot pool: {} arena teams wanted (AiPlayerbot.BotPool.ArenaTeams*), the bots at level {} "
-                 "are enough for {}: raise BotPool.MaxLevelPercent", wanted[0] + wanted[1] + wanted[2], topLevel,
-                 teams.size());
+    uint32 without = 0;
+    for (std::vector<Rules::Fighter> const& bots : topBots)
+        without += uint32(std::count_if(bots.begin(), bots.end(), [](Rules::Fighter const& bot)
+                                        { return Rules::Fights(bot) && !memberSet.contains(bot.guid); }));
+    LOG_INFO("playerbots", "Bot pool: {} arena teams ({} new, {} old ones disbanded), {} healers and damage dealers at "
+             "level {} without a team", teams.size(), founded.size(), disband.size(), enabled ? without : 0, topLevel);
 }
 
 bool IsMember(uint32 bot) { return memberSet.contains(bot); }
@@ -505,12 +522,17 @@ void Pass(std::vector<Player*> const& humans, time_t now)
                         { return entry.second.opponent == opponent; }))
             continue;
         ArenaTeam* const real = sArenaTeamMgr->GetArenaTeamById(opponent);
+        // A bot has several teams, but plays for one at a time.
+        std::unordered_set<uint32> busy;
+        for (auto const& [id, match] : matches)
+            busy.insert(match.members.begin(), match.members.end());
         std::vector<Rules::Opponent> candidates;
         for (auto const& [id, entry] : teams)
         {
             ArenaTeam* const bots = entry.type == team.type && !matches.contains(id)
                                         ? sArenaTeamMgr->GetArenaTeamById(id) : nullptr;
-            if (!bots || !std::all_of(entry.members.begin(), entry.members.end(), CoaBotPool::CanCall))
+            if (!bots || !std::all_of(entry.members.begin(), entry.members.end(),
+                                      [&busy](uint32 bot) { return !busy.contains(bot) && CoaBotPool::CanCall(bot); }))
                 continue;
             bool const recent = bots->GetPreviousOpponents() == opponent || (real && real->GetPreviousOpponents() == id);
             candidates.push_back({ id, AverageRating(bots), recent });

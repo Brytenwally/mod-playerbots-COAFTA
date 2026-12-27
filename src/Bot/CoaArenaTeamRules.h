@@ -4,7 +4,7 @@
  * or (at your option) any later version.
  */
 
-// The arena teams of the bot pool (AiPlayerbot.BotPool.ArenaTeams*): line-ups, ratings, gear tiers, opponents.
+// The arena teams of the bot pool (AiPlayerbot.BotPool.ArenaTeams): line-ups, ratings, gear tiers, opponents.
 // No game type, tested in tests/coa_arena_team_rules.cpp.
 
 #ifndef PLAYERBOTS_COAARENATEAMRULES_H
@@ -14,7 +14,7 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <vector>
@@ -28,91 +28,27 @@ struct Fighter
     uint32_t guid = 0;
     uint8_t classId = 0;
     uint8_t role = CoaBotPoolRules::ROLE_DPS;
+    bool rated = false;                         // from its teams there; Rate() gives the others one
+    uint32_t rating = 0;
+    std::array<bool, 3> taken = {};             // has a team of this type (by TYPES)
 };
 
 struct Team
 {
     uint8_t type = 0;
+    uint32_t rating = 0;
     std::vector<uint32_t> members;  // the captain first
 };
 
-// Healers in the line-up of the index-th team of its type: half the 2v2 teams have one, every 3v3 one, the 5v5 one or
-// two in turn. The rest deal damage; a tank wins no arena.
-constexpr uint32_t Healers(uint8_t type, uint32_t index)
-{
-    return type == 2 ? index % 2 : type == 3 ? 1 : 1 + index % 2;
-}
-
-// Founds the wanted teams (by TYPES) from the bots of each faction, one team a bot. The types take turns, so that
-// a shortage is shared; a missing healer is replaced by damage, and no team is founded short. Two of a class only
-// when there is no other. The order of the bots decides between equals: the caller shuffles them.
-inline std::vector<Team> Form(std::array<std::vector<Fighter>, 2> const& factions, std::array<uint32_t, 3> wanted)
-{
-    using namespace CoaBotPoolRules;
-    std::array<std::array<std::vector<Fighter>, 2>, 2> open;  // by faction, damage and healers
-    for (std::size_t f = 0; f < 2; ++f)
-        for (Fighter const& fighter : factions[f])
-            if (fighter.role != ROLE_TANK)
-                open[f][fighter.role == ROLE_HEAL].push_back(fighter);
-
-    std::vector<Team> teams;
-    std::array<uint32_t, 3> founded{};
-    for (;;)
-    {
-        std::size_t next = TYPES.size();
-        for (std::size_t t = 0; t < TYPES.size(); ++t)
-            if (founded[t] < wanted[t] &&
-                (next == TYPES.size() || (founded[t] + 1) * wanted[next] < (founded[next] + 1) * wanted[t]))
-                next = t;
-        if (next == TYPES.size())
-            return teams;
-
-        uint8_t const type = TYPES[next];
-        std::array<bool, 2> can{};
-        std::array<uint32_t, 2> healers{};
-        for (std::size_t f = 0; f < 2; ++f)
-        {
-            healers[f] = std::min<uint32_t>(Healers(type, founded[next]), uint32_t(open[f][1].size()));
-            can[f] = open[f][0].size() >= type - healers[f];
-        }
-        if (!can[0] && !can[1])
-        {
-            wanted[next] = founded[next];
-            continue;
-        }
-        std::size_t f = open[0][0].size() + open[0][1].size() >= open[1][0].size() + open[1][1].size() ? 0 : 1;
-        if (!can[f])
-            f = 1 - f;
-
-        Team team;
-        team.type = type;
-        std::vector<uint8_t> classes;
-        for (uint32_t seat = 0; seat < type; ++seat)
-        {
-            std::vector<Fighter>& from = open[f][seat < healers[f]];
-            auto pick = std::find_if(from.begin(), from.end(), [&classes](Fighter const& fighter)
-            { return std::find(classes.begin(), classes.end(), fighter.classId) == classes.end(); });
-            if (pick == from.end())
-                pick = from.begin();
-            team.members.push_back(pick->guid);
-            classes.push_back(pick->classId);
-            from.erase(pick);
-        }
-        teams.push_back(team);
-        ++founded[next];
-    }
-}
-
-// The rating of the index-th of count teams, spread from low to high with most of them around the middle.
+// The rating of the index-th of count bots, evenly from low to high. Never 0: the core takes that for "not rated".
 inline uint32_t Rating(uint32_t index, uint32_t count, uint32_t low, uint32_t high)
 {
-    double const share = (index + 0.5) / std::max<uint32_t>(count, 1);
-    double const place = 0.5 - std::sin(std::asin(1.0 - 2.0 * share) / 3.0);
-    return low + uint32_t(std::lround(place * (high - low)));
+    low = std::max<uint32_t>(low, 1);
+    high = std::max(high, low);
+    return count < 2 ? low + (high - low) / 2 : low + uint32_t(uint64_t(high - low) * index / (count - 1));
 }
 
-// The ratings for new teams, so that all count teams of a type are spread as above: each team there already stands for
-// the nearest one.
+// The ratings still open when count bots are spread as above: each bot with a rating stands for the nearest one.
 inline std::vector<uint32_t> OpenRatings(std::vector<uint32_t> const& there, uint32_t count, uint32_t low, uint32_t high)
 {
     std::vector<uint32_t> ratings;
@@ -123,6 +59,106 @@ inline std::vector<uint32_t> OpenRatings(std::vector<uint32_t> const& there, uin
             ratings.erase(std::min_element(ratings.begin(), ratings.end(), [rating](uint32_t a, uint32_t b)
             { return std::abs(int32_t(a) - int32_t(rating)) < std::abs(int32_t(b) - int32_t(rating)); }));
     return ratings;
+}
+
+// A tank wins no arena.
+inline bool Fights(Fighter const& fighter) { return fighter.role != CoaBotPoolRules::ROLE_TANK; }
+
+// Gives every bot of one faction without a team its rating: healers and damage dealers each spread over the whole
+// range, so that both are found at any rating. The caller shuffles the bots.
+inline void Rate(std::vector<Fighter>& bots, uint32_t low, uint32_t high)
+{
+    for (bool const healers : { false, true })
+    {
+        auto const mine = [healers](Fighter const& bot)
+        { return Fights(bot) && (bot.role == CoaBotPoolRules::ROLE_HEAL) == healers; };
+        std::vector<uint32_t> there;
+        for (Fighter const& bot : bots)
+            if (mine(bot) && bot.rated)
+                there.push_back(bot.rating);
+        std::vector<uint32_t> const open =
+            OpenRatings(there, uint32_t(std::count_if(bots.begin(), bots.end(), mine)), low, high);
+        std::size_t next = 0;
+        for (Fighter& bot : bots)
+            if (mine(bot) && !bot.rated && next < open.size())
+            {
+                bot.rating = open[next++];
+                bot.rated = true;
+            }
+    }
+}
+
+// How far apart the members of a team may be rated: 10 %, more at the lowest ratings and with few bots.
+inline uint32_t Reach(uint32_t rating, uint8_t type, uint32_t range, std::size_t bots)
+{
+    uint32_t const sparse = std::min<uint32_t>(300, uint32_t(range * type / std::max<std::size_t>(bots, 1)));
+    return std::max({ rating / 10, 100u, sparse });
+}
+
+// Founds as many teams of each type as the rated bots of one faction are enough for, a bot in one team of each type
+// at most, with bots of about the same rating. A healer when one is near, else damage in its place, except in 5v5: no
+// team without one there. Two of a class only when there is no other. Bots nobody can team up with are left out.
+inline std::vector<Team> Form(std::vector<Fighter> const& bots, uint32_t range)
+{
+    std::size_t const fighting = std::size_t(std::count_if(bots.begin(), bots.end(), Fights));
+    std::vector<Team> teams;
+    for (std::size_t t = 0; t < TYPES.size(); ++t)
+    {
+        uint8_t const type = TYPES[t];
+        std::array<std::vector<Fighter>, 2> open;  // damage, healers; the best first
+        for (Fighter const& bot : bots)
+            if (Fights(bot) && bot.rated && !bot.taken[t])
+                open[bot.role == CoaBotPoolRules::ROLE_HEAL].push_back(bot);
+        for (std::vector<Fighter>& list : open)
+            std::stable_sort(list.begin(), list.end(),
+                             [](Fighter const& a, Fighter const& b) { return a.rating > b.rating; });
+        while (!open[0].empty())
+        {
+            uint32_t const anchor = open[0].front().rating;
+            uint32_t const reach = Reach(anchor, type, range, fighting);
+            auto const distance = [anchor](Fighter const& bot)
+            { return uint32_t(std::abs(int32_t(bot.rating) - int32_t(anchor))); };
+            auto const near = [&distance, reach](Fighter const& bot) { return distance(bot) <= reach; };
+            uint32_t const wanted = type == 5 && open[1].size() * 4 > open[0].size() ? 2 : 1;
+            uint32_t const healers =
+                std::min(wanted, uint32_t(std::count_if(open[1].begin(), open[1].end(), near)));
+            if ((type == 5 && !healers) ||
+                std::count_if(open[0].begin(), open[0].end(), near) < std::ptrdiff_t(type - healers))
+            {
+                open[0].erase(open[0].begin());  // left out: those below it are no nearer
+                continue;
+            }
+
+            Team team;
+            team.type = type;
+            std::vector<uint8_t> classes;
+            for (uint32_t seat = 0; seat < type; ++seat)
+            {
+                std::vector<Fighter>& from = open[seat >= type - healers];
+                auto pick = from.end();
+                bool pickNew = false;
+                for (auto itr = from.begin(); itr != from.end(); ++itr)
+                {
+                    if (!near(*itr))
+                        continue;
+                    bool const isNew = std::find(classes.begin(), classes.end(), itr->classId) == classes.end();
+                    if (pick == from.end() || (isNew && !pickNew) ||
+                        (isNew == pickNew && distance(*itr) < distance(*pick)))
+                    {
+                        pick = itr;
+                        pickNew = isNew;
+                    }
+                }
+                team.members.push_back(pick->guid);
+                team.rating += pick->rating;
+                classes.push_back(pick->classId);
+                from.erase(pick);
+            }
+            team.rating = std::max<uint32_t>(1, team.rating / type);
+            teams.push_back(team);
+        }
+    }
+    return teams;
 }
 
 // The gear of a rating: 0 the honor set, then the four seasons.

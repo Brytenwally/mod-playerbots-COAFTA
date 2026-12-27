@@ -69,6 +69,7 @@ public:
     static bool IsBotArenaTeam(ArenaTeam const* team);
     // A free name, no longer given to another; empty: none left.
     static std::string CreateRandomArenaTeamName();
+    static bool CoaArenaTeamNamesLeft();
 
 private:
     friend class ArenaTeamAssignOperation;

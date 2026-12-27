@@ -109,5 +109,9 @@ int main()
     // Tank or damage beside a real tank: a damage seat, whatever the order.
     assert((MissingSeats({ uint8_t(Mask(ROLE_TANK) | Mask(ROLE_DPS)), Mask(ROLE_TANK) }) == Seats{ 2, 0, 1 }));
     assert((MissingSeats({ uint8_t(7), uint8_t(7), uint8_t(7) }) == Seats{ 2, 0, 0 }));
+    // Rares instead of epics up to item level 125: nothing changes below the epics, but at 60 and 70.
+    assert(GearKey(50, 4, 125, 60) == GearKey(50, 3, 0, 60) && GearKey(70, 4, 125, 60) != GearKey(70, 3, 0, 60));
+    assert(GearKey(60, 4, 125, 60) != GearKey(60, 3, 0, 60) && GearKey(60, 4, 125, 60) == GearKey(60, 4, 0, 60));
+    assert(GearKey(70, 4, 125, 60) != GearKey(70, 4, 0, 60) && GearKey(70, 4, 164, 60) == GearKey(70, 4, 0, 60));
     return 0;
 }

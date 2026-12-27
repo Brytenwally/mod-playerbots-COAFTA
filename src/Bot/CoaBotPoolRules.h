@@ -59,6 +59,16 @@ inline uint32_t Signature(Plan const& plan)
            plan.topBots * 104060401u;
 }
 
+// What the gear limits (quality, item level, 0: none) come to at a level: nothing exists above the item levels given
+// here, and below epicLevel no epics are worn. The same value: a bot's gear needs no renewal.
+constexpr uint32_t GearKey(uint32_t level, uint32_t quality, uint32_t itemLevel, uint32_t epicLevel)
+{
+    uint32_t const highest = level <= 60 ? 92 : level <= 70 ? 164 : 999;
+    if (level < epicLevel && quality > 3)
+        quality = 3;
+    return quality << 16 | (itemLevel && itemLevel < highest ? itemLevel : highest);
+}
+
 // Gives every member of one faction without a level its place: the roles to their shares first, spread over the
 // classes able to play them, then the levels, as many bots in each bracket for each role. Members with a place keep
 // it and count. The order of the members decides between equals: the caller shuffles them.

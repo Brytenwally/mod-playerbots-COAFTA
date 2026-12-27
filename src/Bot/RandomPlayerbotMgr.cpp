@@ -4356,15 +4356,30 @@ std::array<PvpTier, 5> const& PvpTiers(Player* bot)
     return bot->GetLevel() >= 70 ? tiers70 : tiers60;
 }
 
-// The tier follows the bot's best arena rating; without a team it is drawn once from the guid.
-PvpTier const& PvpTierOf(Player* bot)
+// The tier follows the bot's best arena rating; without a team it is drawn once from the guid, and a bot of the pool
+// keeps to its gear limits.
+PvpTier PvpTierOf(Player* bot)
 {
     uint32 rating = 0;
+    bool rated = false;
     for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
         if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(bot->GetArenaTeamId(slot)))
+        {
             rating = std::max<uint32>(rating, team->GetRating());
-    return PvpTiers(bot)[rating ? CoaArenaTeamRules::GearTier(rating)
-                                : (bot->GetGUID().GetCounter() * 2654435761u) % 4];
+            rated = true;
+        }
+    if (rated)
+        return PvpTiers(bot)[CoaArenaTeamRules::GearTier(rating)];
+    uint32 const id = bot->GetGUID().GetCounter();
+    PvpTier tier = PvpTiers(bot)[(id * 2654435761u) % 4];
+    if (CoaBotPool::LevelOf(id))
+    {
+        CoaBotPool::GearLimit const limit = CoaBotPool::GearLimitOf(id);
+        tier.first = std::min(tier.first, limit.quality);
+        if (limit.itemLevel)
+            tier.second = std::min(tier.second, limit.itemLevel);
+    }
+    return tier;
 }
 
 bool IsGearSlot(uint8 slot) { return slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD; }
@@ -4553,13 +4568,14 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot, std::optional<bool> wantPvp)
         SetEventValue(botId, GEAR_SCORE, itemLevel, 30 * DAY);
     }
     PlayerbotFactory::DestroyEquippedGear(bot);
-    // The configured RandomGearScoreLimit applies to a bot out in the world, as in every other way of gearing a random
-    // bot; a bot grouped under a player follows the player's item level (dungeons and raids), never this cap.
-    uint32 const gearScoreLimit = !master && sPlayerbotAIConfig.randomGearScoreLimit
-                                      ? PlayerbotFactory::CalcMixedGearScore(
-                                            std::max<uint32>(sPlayerbotAIConfig.randomGearScoreLimit, pvp ? itemLevel : 0),
-                                                                            sPlayerbotAIConfig.randomGearQualityLimit)
-                                      : 0;
+    // The configured limit (GearLimitOf) applies to a bot out in the world, as in every other way of gearing a random
+    // bot, except to the PvP gear of its rating; a bot grouped under a player follows the player's item level (dungeons and raids), never this cap.
+    CoaBotPool::GearLimit const limit = CoaBotPool::GearLimitOf(botId);
+    uint32 const gearScoreLimit =
+        !master && limit.itemLevel
+            ? PlayerbotFactory::CalcMixedGearScore(std::max(limit.itemLevel, pvp ? itemLevel : 0),
+                                                   std::max(limit.quality, pvp ? quality : 0))
+            : 0;
     PlayerbotFactory factory(bot, bot->GetLevel(), quality, gearScoreLimit);
     factory.maxItemLevel = itemLevel;
     factory.preferResilience = pvp;

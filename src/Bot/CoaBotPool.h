@@ -46,6 +46,14 @@ bool KeepsLevel(Player* bot);
 bool BuildsInPlace(uint32 bot);
 // Bots that may be online above the usual number: those being built, and OnDemand.ExtraBots.
 uint32 Allowance();
+// The best gear a random bot gets on its own: a bot of the pool the limits of the autogear command, any other those of
+// the random bots. itemLevel 0: no limit.
+struct GearLimit
+{
+    uint32 quality = 0;
+    uint32 itemLevel = 0;
+};
+GearLimit GearLimitOf(uint32 bot);
 // Called for a real player's queue: it joins at once.
 bool IsCalled(uint32 bot);
 

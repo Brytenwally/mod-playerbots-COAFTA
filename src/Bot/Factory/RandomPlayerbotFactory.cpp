@@ -1305,6 +1305,8 @@ void RandomPlayerbotFactory::DeleteBotArenaTeams()
     LOG_INFO("playerbots", "Deleted {} random bot arena teams", teamsToDisband.size());
 }
 
+bool RandomPlayerbotFactory::CoaArenaTeamNamesLeft() { return !_availableArenaTeamNames.empty(); }
+
 std::string RandomPlayerbotFactory::CreateRandomArenaTeamName()
 {
     if (_availableArenaTeamNames.empty())
