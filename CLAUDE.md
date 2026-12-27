@@ -126,7 +126,7 @@ does. FTA's wardrobe is mod-transmog (`custom_transmogrification*`, `account_tra
 
 ## Checks
 
-- Windows' headers define `near`, `far`, `small`, `hyper`, `interface`, `IN`, `OUT`, `ERROR`, `DELETE`... as macros: never use them as names (`near` broke build 40 after two hours). Linux checks miss it: add a header with the same defines through `-include` to the syntax check.
+- Windows' headers define `near`, `far`, `small`, `hyper`, `interface`, `IN`, `OUT`, `ERROR`, `DELETE`, `NO_PRIORITY`... as macros: never use them as names (`near` broke build 40, `NO_PRIORITY` build 44, each after two hours). Linux syntax checks miss it: before every build run `tools/wincheck.py` of FTA-Build on each repository; it compares new names with every macro of the real headers.
 - Rule tests, without a server: compile each `tests/*.cpp` alone with every folder of `src` as include path, C++20.
   `coa_economy_conf_defaults` needs `ulimit -s unlimited` on Linux; `coa_mind_net` needs a fake chat server.
 - After changing a `AiPlayerbot.CoaEconomy.*` or `AuctionHouseBot.*` default: `python3 apps/coa_economy/gen_conf_defaults.py`.

@@ -51,9 +51,9 @@ namespace FtaWellRules
 
     // ---- targets ----
 
-    inline constexpr unsigned NO_PRIORITY = 100;
+    inline constexpr unsigned USUAL_CHOICE = 100;
 
-    // The lower the sooner. NO_PRIORITY: left to the usual choice.
+    // The lower the sooner. USUAL_CHOICE: left to the usual choice.
     inline unsigned Priority(std::uint32_t entry)
     {
         switch (entry)
@@ -69,7 +69,7 @@ namespace FtaWellRules
             case PEROTHARN: case MANNOROTH:
                 return 5;
             default:
-                return NO_PRIORITY;
+                return USUAL_CHOICE;
         }
     }
 
@@ -104,7 +104,7 @@ namespace FtaWellRules
         {
             Target const& t = targets[i];
             unsigned const priority = Priority(t.entry);
-            if (priority == NO_PRIORITY || !WorthGoing(t.entry, melee, t.distance))
+            if (priority == USUAL_CHOICE || !WorthGoing(t.entry, melee, t.distance))
                 continue;
             if (best >= 0)
             {
