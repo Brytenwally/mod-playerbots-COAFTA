@@ -118,12 +118,12 @@ inline std::vector<Team> Form(std::vector<Fighter> const& bots, uint32_t range)
             uint32_t const reach = Reach(anchor, type, range, fighting);
             auto const distance = [anchor](Fighter const& bot)
             { return uint32_t(std::abs(int32_t(bot.rating) - int32_t(anchor))); };
-            auto const near = [&distance, reach](Fighter const& bot) { return distance(bot) <= reach; };
+            auto const inReach = [&distance, reach](Fighter const& bot) { return distance(bot) <= reach; };
             uint32_t const wanted = type == 5 && open[1].size() * 4 > open[0].size() ? 2 : 1;
             uint32_t const healers =
-                std::min(wanted, uint32_t(std::count_if(open[1].begin(), open[1].end(), near)));
+                std::min(wanted, uint32_t(std::count_if(open[1].begin(), open[1].end(), inReach)));
             if ((type == 5 && !healers) ||
-                std::count_if(open[0].begin(), open[0].end(), near) < std::ptrdiff_t(type - healers))
+                std::count_if(open[0].begin(), open[0].end(), inReach) < std::ptrdiff_t(type - healers))
             {
                 open[0].erase(open[0].begin());  // left out: those below it are no nearer
                 continue;
@@ -139,7 +139,7 @@ inline std::vector<Team> Form(std::vector<Fighter> const& bots, uint32_t range)
                 bool pickNew = false;
                 for (auto itr = from.begin(); itr != from.end(); ++itr)
                 {
-                    if (!near(*itr))
+                    if (!inReach(*itr))
                         continue;
                     bool const isNew = std::find(classes.begin(), classes.end(), itr->classId) == classes.end();
                     if (pick == from.end() || (isNew && !pickNew) ||
