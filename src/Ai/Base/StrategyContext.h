@@ -23,6 +23,7 @@
 #include "FleeStrategy.h"
 #include "FocusTargetStrategy.h"
 #include "FtaMarkers.h"
+#include "FtaWell.h"
 #include "GatherAllStrategy.h"
 #include "CoaMissionStrategy.h"
 #include "FollowMasterStrategy.h"
@@ -128,6 +129,7 @@ public:
         creators["grind"] = &StrategyContext::grind;
         creators["avoid aoe"] = &StrategyContext::avoid_aoe;
         creators["fta markers"] = [](PlayerbotAI* ai) -> Strategy* { return new FtaMarkerStrategy(ai); };
+        creators["fta-well"] = [](PlayerbotAI* ai) -> Strategy* { return new FtaWellStrategy(ai); };
         creators["tank face"] = &StrategyContext::tank_face;
         creators["move random"] = &StrategyContext::move_random;
         creators["formation"] = &StrategyContext::combat_formation;

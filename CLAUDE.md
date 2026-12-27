@@ -113,8 +113,15 @@ does. FTA's wardrobe is mod-transmog (`custom_transmogrification*`, `account_tra
 ## From The Ashes' ground markers (`src/Ai/Fta`, not yet tried in game)
 - FTA's own encounters (Well of Eternity 939, Dark Portal 901/902) announce hits with a helper creature 972800: the display gives shape and purpose, the scale the size (core: `scripts/Custom/encounter_telegraph.cpp`). `FtaMarkerRules.h` mirrors that table: compare it after each core update.
 - `fta markers` (strategy, both engines, group only, instances only, `AiPlayerbot.FtaMarkers.Enable`): leaves the markers by the cheapest safe spot, breaks a cast to do so, and `MoveTo`, `ChaseTo` and `Follow` do not walk into one from safe ground.
-- "Soak" circles are ignored on purpose. NPCbots' own tactics (core `AI/NpcBots/bot_ai.cpp`, boss scripts testing `IsNPCBot()`) never apply to playerbots: they are Players to those scripts.
-- Still open: target priority, hiding from Perotharn and the courtyard's moving hazards (guide: core `AI/NpcBots/bot_well_of_eternity.h`).
+- "Soak" circles are no danger to it. NPCbots' own tactics (core `AI/NpcBots/bot_ai.cpp`, boss scripts testing `IsNPCBot()`) never apply to playerbots: they are Players to those scripts.
+
+### Well of Eternity, map 939 (`FtaWellRules.h`, `FtaWell.{h,cpp}`, strategy `fta-well`, not yet tried in game)
+- Ids and radii mirror the core's `scripts/Custom/WellOfEternity`, the target order its `AI/NpcBots/bot_well_of_eternity.h`: compare after each core update.
+- Targets: `CoaDpsTargetValue` asks `FtaWell::DpsTarget` (hand, Varo'then, magi, demons and bat riders, boss; a player's mark wins; tanks keep the usual choice). Bosses nothing can hurt (Azshara always, Perotharn and Mannoroth by phase) are excluded for everybody and dropped as a target; they stay in "attackers", or the bots would leave their combat engine between waves.
+- Marching demons, guardians (without the cloak), hunting eyes and arcane bombs are added to the "fta markers" value as moving circles, so the marker code walks away from them. The demons' rows are a wall 2.3 yd apart: bots cross only while Illidan holds them.
+- `fta well rejoin`: the scripts kill a player on touch and set only NPCbots back on their owner. A cloaked bot out of combat that is about to be touched, or is cut off by the rows for 2 s, is set beside its player.
+- `fta well soak`: two damage dealers stand in Mannoroth's green circle unless a player does. The Dark Portal's soak circles need a real player by design.
+- The magical blade (Mannoroth's armor) is left to the players: using it forfeits their achievement.
 - Test: add `'-DFTA_GEOMETRY="<core>/src/server/scripts/Custom/TelegraphGeometry.h"'` to compile `tests/fta_marker_rules.cpp`.
 
 ## Checks

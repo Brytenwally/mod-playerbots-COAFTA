@@ -7,6 +7,8 @@
 #include "FtaMarkers.h"
 
 #include "Creature.h"
+#include "FtaWell.h"
+#include "LastMovementValue.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -36,6 +38,7 @@ std::vector<Marker> FtaMarkersValue::Calculate()
         if (marker.shape != Shape::None)
             markers.push_back(marker);
     }
+    FtaWell::AddHazards(bot, markers);
     return markers;
 }
 
@@ -72,6 +75,10 @@ bool FtaMarkerAction::Execute(Event /*event*/)
     if (bot->isMoving() && goalMap == bot->GetMapId() && getMSTime() < goalUntil &&
         !FtaMarkerRules::InDanger(markers, goalX, goalY))
         return true;
+    // Its goal is no longer safe (the Well of Eternity's eyes turn): the forced move under way would hold the new one
+    // back.
+    if (goalMap == bot->GetMapId() && getMSTime() < goalUntil)
+        AI_VALUE(LastMovement&, "last movement").clear();
 
     Unit* target = AI_VALUE(Unit*, "current target");
     float range = 0.0f;

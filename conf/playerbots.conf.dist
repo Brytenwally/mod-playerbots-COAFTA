@@ -516,8 +516,8 @@ AiPlayerbot.ApplyInstanceStrategies = 1
 AiPlayerbot.AutoAvoidAoe = 1
 
 # From The Ashes: the bots step out of the ground markers (circles, lines, cones) that announce a hit in its own
-# encounters (the Well of Eternity, the Dark Portal siege), and do not walk into them. The circles somebody has to
-# stand in are left to the players.
+# encounters (the Well of Eternity, the Dark Portal siege), and do not walk into them. In the Well of Eternity,
+# also out of the way of the courtyard's demons and Perotharn's hunting eyes.
 # Default: 1 (enabled)
 AiPlayerbot.FtaMarkers.Enable = 1
 

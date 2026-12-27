@@ -32,6 +32,7 @@
 #include "FishValues.h"
 #include "Formations.h"
 #include "FtaMarkers.h"
+#include "FtaWell.h"
 #include "GrindTargetValue.h"
 #include "GroupLeaderValue.h"
 #include "GroupValues.h"
@@ -325,6 +326,7 @@ public:
         creators["estimated group dps"] = &ValueContext::expected_group_dps;
         creators["area debuff"] = &ValueContext::area_debuff;
         creators["fta markers"] = [](PlayerbotAI* ai) -> UntypedValue* { return new FtaMarkersValue(ai); };
+        creators["fta well soak"] = [](PlayerbotAI* ai) -> UntypedValue* { return new FtaWellSoakValue(ai); };
         creators["nearest trap with damage"] = &ValueContext::nearest_trap_with_damange;
         creators["disperse distance"] = &ValueContext::disperse_distance;
         creators["last flee angle"] = &ValueContext::last_flee_angle;

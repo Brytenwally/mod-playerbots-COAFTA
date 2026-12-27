@@ -6,6 +6,7 @@
 
 #include "InvalidTargetValue.h"
 #include "AttackersValue.h"
+#include "FtaWell.h"
 #include "Playerbots.h"
 #include "Unit.h"
 
@@ -36,6 +37,7 @@ bool InvalidTargetValue::Calculate()
                 (bot->IsInSameRaidWith(target->ToPlayer()) ||
                  target->ToPlayer()->GetTeamId(true) == bot->GetTeamId(true))) ||
                target->HasUnitState(UNIT_STATE_ISOLATED) || target->IsFriendlyTo(bot) ||
+               FtaWell::Protected(target) ||
                !(sPlayerbotAIConfig.coaKeepTargetOutOfSight ? AttackersValue::IsPossibleTarget(target, bot)
                                                              : AttackersValue::IsValidTarget(target, bot));
     }

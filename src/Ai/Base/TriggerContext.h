@@ -10,6 +10,7 @@
 #include "CureTriggers.h"
 #include "FishingTriggers.h"
 #include "FtaMarkers.h"
+#include "FtaWell.h"
 #include "GenericTriggers.h"
 #include "CoaTankAction.h"
 #include "GuildTriggers.h"
@@ -94,6 +95,8 @@ public:
         creators["no attackers"] = &TriggerContext::NoAttackers;
         creators["no target"] = &TriggerContext::NoTarget;
         creators["fta marker"] = [](PlayerbotAI* ai) -> Trigger* { return new FtaMarkerTrigger(ai); };
+        creators["fta well soak"] = [](PlayerbotAI* ai) -> Trigger* { return new FtaWellSoakTrigger(ai); };
+        creators["fta well rejoin"] = [](PlayerbotAI* ai) -> Trigger* { return new FtaWellRejoinTrigger(ai); };
         creators["target in sight"] = &TriggerContext::TargetInSight;
         creators["not dps target active"] = &TriggerContext::not_dps_target_active;
         creators["not dps aoe target active"] = &TriggerContext::not_dps_aoe_target_active;

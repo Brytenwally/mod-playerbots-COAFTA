@@ -12,6 +12,7 @@
 
 #include "CoaGroupTank.h"
 #include "CoaTargetExclusion.h"
+#include "FtaWell.h"
 #include "Player.h"
 #include "Playerbots.h"
 #include "Unit.h"
@@ -33,7 +34,7 @@ namespace
 
 Unit* CoaDpsTargetValue::Calculate()
 {
-    Unit* const stock = DpsTargetValue::Calculate();
+    Unit* const stock = FtaWell::DpsTarget(botAI, DpsTargetValue::Calculate());
     // Instances only (2.9.4): the stock pick everywhere else.
     if (!CoaGroupTank::GuardScope(bot) || !BarredPick(bot, stock))
         return stock;
