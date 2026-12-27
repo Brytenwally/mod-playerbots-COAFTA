@@ -330,6 +330,8 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
     // (11/12/10) two bots stood in Ramstein's Venom Belch down to 19-24 % health.
     if (sPlayerbotAIConfig.autoAvoidAoe && (facade->HasGameClientMaster() || player->GetGroup()))
         engine->addStrategy("avoid aoe", false);
+    if (sPlayerbotAIConfig.ftaMarkersEnable && (facade->HasGameClientMaster() || player->GetGroup()))
+        engine->addStrategy("fta markers", false);
 
     engine->addStrategy("formation", false);
 
@@ -618,6 +620,8 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     // (ladiabale, Karazhan 20/10), others ate in lava (Yeh, 21/10).
     if (sPlayerbotAIConfig.autoAvoidAoe && (facade->HasGameClientMaster() || player->GetGroup()))
         nonCombatEngine->addStrategy("avoid aoe", false);
+    if (sPlayerbotAIConfig.ftaMarkersEnable && (facade->HasGameClientMaster() || player->GetGroup()))
+        nonCombatEngine->addStrategy("fta markers", false);
 
     switch (player->getClass())
     {

@@ -515,6 +515,12 @@ AiPlayerbot.ApplyInstanceStrategies = 1
 # Default: 1 (enabled)
 AiPlayerbot.AutoAvoidAoe = 1
 
+# From The Ashes: the bots step out of the ground markers (circles, lines, cones) that announce a hit in its own
+# encounters (the Well of Eternity, the Dark Portal siege), and do not walk into them. The circles somebody has to
+# stand in are left to the players.
+# Default: 1 (enabled)
+AiPlayerbot.FtaMarkers.Enable = 1
+
 # Only avoid aoe spells with a radius smaller than this value
 AiPlayerbot.MaxAoeAvoidRadius = 15.0
 

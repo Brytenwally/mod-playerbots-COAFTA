@@ -110,6 +110,13 @@ does. FTA's wardrobe is mod-transmog (`custom_transmogrification*`, `account_tra
   tradeskill trainer creatures, 24,000 rows, twice a build).
 - The "still to build" log line (every 5 minutes) gives the average ms of each step (`CoaBuildClock`): look there first.
 
+## From The Ashes' ground markers (`src/Ai/Fta`, not yet tried in game)
+- FTA's own encounters (Well of Eternity 939, Dark Portal 901/902) announce hits with a helper creature 972800: the display gives shape and purpose, the scale the size (core: `scripts/Custom/encounter_telegraph.cpp`). `FtaMarkerRules.h` mirrors that table: compare it after each core update.
+- `fta markers` (strategy, both engines, group only, instances only, `AiPlayerbot.FtaMarkers.Enable`): leaves the markers by the cheapest safe spot, breaks a cast to do so, and `MoveTo`, `ChaseTo` and `Follow` do not walk into one from safe ground.
+- "Soak" circles are ignored on purpose. NPCbots' own tactics (core `AI/NpcBots/bot_ai.cpp`, boss scripts testing `IsNPCBot()`) never apply to playerbots: they are Players to those scripts.
+- Still open: target priority, hiding from Perotharn and the courtyard's moving hazards (guide: core `AI/NpcBots/bot_well_of_eternity.h`).
+- Test: add `'-DFTA_GEOMETRY="<core>/src/server/scripts/Custom/TelegraphGeometry.h"'` to compile `tests/fta_marker_rules.cpp`.
+
 ## Checks
 
 - Rule tests, without a server: compile each `tests/*.cpp` alone with every folder of `src` as include path, C++20.

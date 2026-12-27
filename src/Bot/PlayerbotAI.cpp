@@ -51,6 +51,7 @@
 #include "Engine.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
+#include "FtaMarkers.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
@@ -476,6 +477,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 Unit* spellTarget = currentSpell->m_targets.GetUnitTarget();
                 // Interrupt if target is dead or spell can't target dead units
                 if (spellTarget && !spellTarget->IsAlive() && !spellInfo->IsAllowingDeadTarget())
+                {
+                    bot->InterruptSpell(currentSpell->GetCurrentContainer());
+                    YieldThread(bot, GetReactDelay());
+                    return;
+                }
+
+                // From The Ashes: a marker appeared under the bot, the hit falls before a long cast ends.
+                if (FtaMarkers::InDanger(this) && HasStrategy("fta markers", currentState))
                 {
                     bot->InterruptSpell(currentSpell->GetCurrentContainer());
                     YieldThread(bot, GetReactDelay());
@@ -4378,6 +4387,10 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
 
         return false;
     }
+
+    // From The Ashes: nor in one of its ground markers.
+    if (CastingTime && FtaMarkers::InDanger(this) && HasStrategy("fta markers", currentState))
+        return false;
 
     // CoA: no cast bar while standing in an enemy ground effect the bot can step out of: "avoid aoe" goes first.
     // Healers stood in raid ground effects to cast slow heals (Yeh, 21/10).

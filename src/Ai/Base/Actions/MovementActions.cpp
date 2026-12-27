@@ -15,6 +15,7 @@
 #include "Corpse.h"
 #include "Event.h"
 #include "FleeManager.h"
+#include "FtaMarkers.h"
 #include "GameObject.h"
 #include "CoaRealPlayerSight.h"
 #include "CoaSafeMove.h"
@@ -342,6 +343,8 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         std::vector<CoaGround> const zones = CoaHostileGround(bot);
         if (!zones.empty() && !CoaInGround(zones, bot->GetPositionX(), bot->GetPositionY(), 0.0f) &&
             CoaSegmentCrossesGround(zones, bot->GetPositionX(), bot->GetPositionY(), x, y))
+            return false;
+        if (FtaMarkers::WalksIn(botAI, x, y))
             return false;
     }
 
@@ -1287,6 +1290,10 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     if (!target)
         return false;
 
+    // From The Ashes: whoever it follows stands in a ground marker, or behind one: it waits outside.
+    if (target->IsInMap(bot) && FtaMarkers::WalksIn(botAI, target->GetPositionX(), target->GetPositionY()))
+        return false;
+
     if (!bot->InBattleground() && ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
                                                                            sPlayerbotAIConfig.followDistance))
     {
@@ -1469,6 +1476,14 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
         vehicle->GetBase()->GetMotionMaster()->MoveChase((Unit*)obj, 30.0f);
         return true;
     }
+
+    // From The Ashes' ground markers: no chase that would end in one.
+    float const stop = distance + bot->GetCombatReach() + (obj->ToUnit() ? obj->ToUnit()->GetCombatReach() : 0.0f);
+    float const way = std::max(0.0f, bot->GetExactDist2d(obj) - stop);
+    float const heading = bot->GetAngle(obj);
+    if (FtaMarkers::WalksIn(botAI, bot->GetPositionX() + way * std::cos(heading),
+                            bot->GetPositionY() + way * std::sin(heading)))
+        return false;
 
     UpdateMovementState();
 

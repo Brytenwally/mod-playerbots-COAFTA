@@ -139,6 +139,7 @@ public:
     bool forceRebuffOnReadyCheck;
     uint32 forceRebuffMarginSecs;
     bool autoAvoidAoe;
+    bool ftaMarkersEnable = true;  // From The Ashes' ground markers (src/Ai/Fta)
     float maxAoeAvoidRadius;
     std::set<uint32> aoeAvoidSpellWhitelist;
     bool tellWhenAvoidAoe;
