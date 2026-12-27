@@ -278,7 +278,7 @@ bool ChangeTalentsAction::Execute(Event event)
         {
             // CoA: a player chooses its own alt's talents (SquidBots Lite bot sheet), one rank at a time, under the
             // rules of the talent frame. Random bots keep their community build.
-            if (!botAI->IsAltBot())
+            if (!botAI->IsAltBot() && !IsSelfBot(bot))
             {
                 botAI->TellMaster("Talents can only be chosen for your own alts");
                 return false;
@@ -325,8 +325,20 @@ bool ChangeTalentsAction::Execute(Event event)
             // CoA: InitTalentsTree spends Blizzard talent points a CoA class does not have; its build is the
             // community build of its specialization, which ApplyCoaTalents sets for the bot's level.
             // An alt keeps the talents its owner picked: only its free points are spent, along the same build.
-            if (botAI->IsAltBot())
-                out << "Talent points spent from the build: " << SpendCoaTalentPoints(bot) << " ranks";
+            // A selfbot too: ApplyCoaTalents is for the random bots, it did nothing.
+            if (botAI->IsAltBot() || IsSelfBot(bot))
+            {
+                if (!GetAscensionActiveSpecialization(bot))
+                    out << "I have no specialization yet: choose one first (level 10)";
+                else
+                {
+                    uint32 const spent = SpendCoaTalentPoints(bot);
+                    CoaPoints const points = PointsOf(bot);
+                    uint32 const left = points.classBudget - std::min(points.classBudget, points.classSpent) +
+                                        points.specBudget - std::min(points.specBudget, points.specSpent);
+                    out << "Talent points spent from the build: " << spent << " ranks, " << left << " points left";
+                }
+            }
             else
                 out << "Talents set from the build: " << ApplyCoaTalents(bot) << " changes";
             botAI->ResetStrategies();
@@ -497,7 +509,7 @@ std::string ChangeTalentsAction::CoaSpecPick(std::string const& wanted)
 
     // Talents follow the coa talent path: the new specialization's level build, recorded through
     // SetAscensionTalentRank like a player's purchase. An alt only spends its free points along it.
-    if (botAI->IsAltBot())
+    if (botAI->IsAltBot() || IsSelfBot(bot))
         SpendCoaTalentPoints(bot);
     else
         ApplyCoaTalents(bot);

@@ -88,6 +88,15 @@ that a new SquidBots version merges.
 - Gear: `CoaUpdateGear` swaps the worn set with the one in the bank for members (`SwapGearSets`); rows `coaGearPvp`,
   `coaGearScore` (worn), `coaGearAway` (bank). The bags are no place for it: refreshes empty them, bots sell from them.
 
+## Talents of CoA classes
+
+- `ApplyCoaTalents` is for random bots only (returns 0 for others); alts and selfbots go through `SpendCoaTalentPoints`
+  ("talents autopick"). `IsAltBot()` is false for a selfbot.
+- The builds (`CoaLevelBuildData.h`, in the code, not the database) end at level 60: `CoaTalentBuildRules.h` spends the
+  points above (test: `tests/coa_talent_build_rules.cpp`). The builds of specializations 97, 22 and 100 break the core's
+  "points spent in the tree" rule; `RefusalFor` checks it, random bots do not.
+- `CommitAscensionTalents` (mod-coa-classes) stores the build and refreshes the talent window.
+
 ## Checks
 
 - Rule tests, without a server: compile each `tests/*.cpp` alone with every folder of `src` as include path, C++20.

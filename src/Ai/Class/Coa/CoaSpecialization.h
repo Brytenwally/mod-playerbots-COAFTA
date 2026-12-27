@@ -162,8 +162,8 @@ CoaPoints PointsOf(Player* bot);
 // learning it from the talent frame (AscensionCompat SetTalentRank), which SetAscensionTalentRank leaves out.
 std::string RefusalFor(Player* bot, AscensionCompatData::CoATalentEntry const& entry, uint32 rank);
 
-// Spends the free Character Advancement points of a player's own character (an alt played through the bot AI)
-// along its specialization's level build, the way its owner could in the talent frame: one rank at a time, each
+// Spends the free Character Advancement points of a player's own character (an alt played through the bot AI, or a
+// selfbot) along its specialization's level build, then its later picks, then what most builds of the class take, the way its owner could in the talent frame: one rank at a time, each
 // under RefusalFor's rules, so it never goes past the points of its level. Unlike ApplyCoaTalents it never
 // lowers or removes an entry, and leaves a free-choice group alone once the owner picked one of its entries.
 // Returns the number of ranks raised.

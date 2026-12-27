@@ -9,6 +9,7 @@
 #include "CoaFinderLevelRules.h"
 #include "CoaMainTankRules.h"
 #include "CoaLfgChatRules.h"
+#include "CoaTalentBuildRules.h"
 #include "CoaTalentOfferRules.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotWorldThreadProcessor.h"
@@ -508,8 +509,16 @@ CoaPoints PointsOf(Player* bot)
 {
     CoaPoints points;
     AscensionCompatData::GetCoATalentBudget(bot->getClass(), bot->GetLevel(), points.classBudget, points.specBudget);
-    AscensionCoATalentState::SpentPoints const spent =
-        AscensionCoATalentState::Spent(GetAscensionKnownTalentEntries(bot));
+    // Those of the class tree and of the active specialization, as the core counts them: a spell two specializations
+    // share would be paid for twice.
+    std::vector<AscensionCoATalentState::KnownEntry> known = GetAscensionKnownTalentEntries(bot);
+    uint32 const active = GetAscensionActiveSpecialization(bot);
+    std::erase_if(known, [active](AscensionCoATalentState::KnownEntry const& item)
+    {
+        AscensionCompatData::CoATalentEntry const* entry = FindCoaEntry(item.EntryId);
+        return entry && entry->SpecId && entry->SpecId != active;
+    });
+    AscensionCoATalentState::SpentPoints const spent = AscensionCoATalentState::Spent(known);
     points.classSpent = spent.AE;
     points.specSpent = spent.TE;
     return points;
@@ -537,6 +546,17 @@ std::string RefusalFor(Player* bot, AscensionCompatData::CoATalentEntry const& e
     uint32 const cost = classTree ? entry.AECost : entry.TECost;
     if ((classTree ? points.classSpent : points.specSpent) + cost > (classTree ? points.classBudget : points.specBudget))
         return std::string("not enough ") + (classTree ? "class" : "specialization") + " points";
+    if (uint32 const minimum = classTree ? entry.TabAEInvestment : entry.TabTEInvestment)
+    {
+        uint32 invested = 0;
+        for (AscensionCoATalentState::KnownEntry const& item : GetAscensionKnownTalentEntries(bot))
+            if (AscensionCompatData::CoATalentEntry const* other = FindCoaEntry(item.EntryId);
+                other && other->SpecId == entry.SpecId &&
+                (classTree ? other->TabAEInvestment : other->TabTEInvestment) < minimum)
+                invested += item.Rank * (classTree ? other->AECost : other->TECost);
+        if (invested < minimum)
+            return "requires " + std::to_string(minimum) + " points spent in its tree";
+    }
     return "";
 }
 
@@ -552,6 +572,53 @@ uint32 FreeGroupOf(uint32 entryId)
     auto it = coaFreeGroupIndex.find(entryId);
     return it == coaFreeGroupIndex.end() ? 0 : it->second;
 }
+
+// The paid entries of the class tree and of a specialization's tree, for the points its build has no use for. No
+// ranks to spend them on (a build may still hold it): an entry that shares a spell with another, or whose spells the
+// server lacks.
+std::vector<CoaTalentBuildRules::Node> TreeNodes(uint8 classId, uint32 specializationId)
+{
+    static std::mutex lock;
+    static std::map<std::pair<uint8, uint32>, std::vector<CoaTalentBuildRules::Node>> cache;
+    std::lock_guard<std::mutex> guard(lock);
+    auto const [itr, isNew] = cache.try_emplace({ classId, specializationId });
+    if (!isNew)
+        return itr->second;
+
+    std::unordered_map<uint32, uint32> holders;
+    for (AscensionCompatData::CoATalentEntry const& entry : AscensionCompatData::CoATalentEntries)
+        if (entry.ClassId == classId)
+            for (uint32 const spellId : entry.SpellIds)
+                if (spellId)
+                    ++holders[spellId];
+    std::map<uint32, std::set<uint32>> takenBy;  // entry -> specializations whose build takes it
+    for (CoaLevelBuildData::Pick const& pick : CoaLevelBuildData::Picks)
+        if (pick.ClassId == classId)
+            takenBy[pick.EntryId].insert(pick.SpecId);
+
+    for (AscensionCompatData::CoATalentEntry const& entry : AscensionCompatData::CoATalentEntries)
+    {
+        uint32 const cost = entry.SpecId ? entry.TECost : entry.AECost;
+        if (entry.ClassId != classId || !cost || !entry.SpellCount || (entry.SpecId && entry.SpecId != specializationId))
+            continue;
+        bool const usable = std::none_of(entry.SpellIds.begin(), entry.SpellIds.end(), [&holders](uint32 spellId)
+        { return spellId && (holders[spellId] > 1 || !sSpellMgr->GetSpellInfo(spellId)); });
+        CoaTalentBuildRules::Node node;
+        node.id = entry.EntryId;
+        node.classTree = !entry.SpecId;
+        node.cost = cost;
+        node.ranks = usable ? entry.SpellCount : 0;
+        node.level = entry.RequiredLevel;
+        node.investment = entry.SpecId ? entry.TabTEInvestment : entry.TabAEInvestment;
+        std::copy(entry.RequiredEntryIds.begin(), entry.RequiredEntryIds.end(), node.required.begin());
+        node.builds = uint32(takenBy[entry.EntryId].size());
+        itr->second.push_back(node);
+    }
+    return itr->second;
+}
+
+// The level of the last point the builds spend.
+constexpr uint8 LastBuildLevel = 60;
 
 // Rank each entry should hold at the bot's level, in the order of the build: the build's picks up to that level,
 // never an entry the Character Advancement does not offer yet at that level, never a rank the entry does not have,
@@ -593,6 +660,25 @@ std::vector<std::pair<uint32, uint8>> BuildRanksAtLevel(Player* bot, uint32 spec
                 --i;
                 --j;
             }
+    }
+
+    // The points of the levels above the builds.
+    if (bot->GetLevel() > LastBuildLevel)
+    {
+        uint32 classBudget = 0, specBudget = 0;
+        AscensionCompatData::GetCoATalentBudget(bot->getClass(), bot->GetLevel(), classBudget, specBudget);
+        CoaTalentBuildRules::Ranks held;
+        for (auto const& [entryId, rank] : wanted)
+            held[entryId] = rank;
+        CoaTalentBuildRules::Fill(TreeNodes(bot->getClass(), specializationId), held, bot->GetLevel(), classBudget,
+                                  specBudget);
+        for (auto& [entryId, rank] : wanted)
+        {
+            rank = uint8(held[entryId]);
+            held.erase(entryId);
+        }
+        for (auto const& [entryId, rank] : held)
+            wanted.emplace_back(entryId, uint8(rank));
     }
     return wanted;
 }
@@ -763,42 +849,70 @@ uint32 SpendCoaTalentPoints(Player* bot)
     if (!specializationId)
         return 0;
 
+    // The build up to the bot's level, then its later picks, then the rest of the trees: an owner who chose some
+    // talents of their own left the build with fewer points than it asks for, or with some to spare.
+    std::vector<std::pair<uint32, uint8>> order = BuildRanksAtLevel(bot, specializationId);
+    for (CoaLevelBuildData::Pick const& pick : CoaLevelBuildData::Picks)
+        if (pick.ClassId == bot->getClass() && pick.SpecId == specializationId && pick.Level > bot->GetLevel())
+            order.emplace_back(pick.EntryId, pick.Rank);
+    CoaTalentBuildRules::Ranks held;
+    for (AscensionCoATalentState::KnownEntry const& item : GetAscensionKnownTalentEntries(bot))
+        held[item.EntryId] = item.Rank;
+    for (CoaTalentBuildRules::Node const& node :
+         CoaTalentBuildRules::FillOrder(TreeNodes(bot->getClass(), specializationId), held))
+        order.emplace_back(node.id, uint8(node.ranks));
+
     uint32 raised = 0;
     std::string changes;
-    for (auto const& [entryId, wantedRank] : BuildRanksAtLevel(bot, specializationId))
+    std::unordered_set<uint32> failed;  // refused by the core itself
+    // One rank opens others (required entries, points spent in the tree): again until a round changes nothing.
+    for (uint32 before = 1, round = 0; before && round < 10; ++round)
     {
-        AscensionCompatData::CoATalentEntry const* entry = FindCoaEntry(entryId);
-        if (!entry)
-            continue;
-
-        // The owner already chose another entry of this free-choice group: setting this one would take theirs away.
-        if (uint32 const group = FreeGroupOf(entryId))
+        before = 0;
+        for (auto const& [entryId, wantedRank] : order)
         {
-            bool const otherChosen = std::any_of(AscensionCompatData::CoATalentEntries.begin(),
-                AscensionCompatData::CoATalentEntries.end(),
-                [bot, entryId, group](AscensionCompatData::CoATalentEntry const& other)
-                {
-                    return other.ClassId == bot->getClass() && other.EntryId != entryId &&
-                        FreeGroupOf(other.EntryId) == group && GetAscensionTalentRank(bot, other.EntryId) > 0;
-                });
-            if (otherChosen)
+            AscensionCompatData::CoATalentEntry const* entry = FindCoaEntry(entryId);
+            if (!entry || failed.contains(entryId))
                 continue;
-        }
 
-        // One rank at a time, as the talent frame would: RefusalFor stops at the first rank the level, the
-        // required entries or the points left do not allow.
-        for (uint32 rank = GetAscensionTalentRank(bot, entryId) + 1; rank <= wantedRank; ++rank)
-        {
-            if (!RefusalFor(bot, *entry, rank).empty() || !SetAscensionTalentRank(bot, entryId, rank) ||
-                GetAscensionTalentRank(bot, entryId) != rank)
-                break;
-            ++raised;
-            changes += " +" + std::to_string(entryId) + "/" + std::to_string(rank);
+            // The owner already chose another entry of this free-choice group: setting this one would take theirs away.
+            if (uint32 const group = FreeGroupOf(entryId))
+            {
+                bool const otherChosen = std::any_of(AscensionCompatData::CoATalentEntries.begin(),
+                    AscensionCompatData::CoATalentEntries.end(),
+                    [bot, entryId, group](AscensionCompatData::CoATalentEntry const& other)
+                    {
+                        return other.ClassId == bot->getClass() && other.EntryId != entryId &&
+                            FreeGroupOf(other.EntryId) == group && GetAscensionTalentRank(bot, other.EntryId) > 0;
+                    });
+                if (otherChosen)
+                    continue;
+            }
+
+            // One rank at a time, as the talent frame would: RefusalFor stops at the first rank the level, the
+            // required entries or the points left do not allow.
+            for (uint32 rank = GetAscensionTalentRank(bot, entryId) + 1; rank <= wantedRank; ++rank)
+            {
+                if (!RefusalFor(bot, *entry, rank).empty())
+                    break;
+                if (!SetAscensionTalentRank(bot, entryId, rank) || GetAscensionTalentRank(bot, entryId) != rank)
+                {
+                    failed.insert(entryId);
+                    break;
+                }
+                ++raised;
+                ++before;
+                changes += " +" + std::to_string(entryId) + "/" + std::to_string(rank);
+            }
         }
     }
 
+    // The talent window of a player's own character, and the build stored for this specialization.
     if (raised)
-        LOG_INFO("playerbots", "coa: alt {} (class {}, level {}, specialization {}) spent {} talent ranks:{}",
+        CommitAscensionTalents(bot);
+
+    if (raised)
+        LOG_INFO("playerbots", "coa: {} (alt or selfbot, class {}, level {}, specialization {}) spent {} talent ranks:{}",
                  bot->GetName(), bot->getClass(), bot->GetLevel(), specializationId, raised, changes);
     return raised;
 }
