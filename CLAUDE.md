@@ -12,7 +12,7 @@ The project notes (rules, class ids, data pipeline, CI, the user's PC) are in CO
 
 - Branch `coa` is the main branch: commit and push there directly, no feature branches, no pull requests.
 - Never write secrets or personal data into files, commits or output. No client files or game data here.
-- After starting a CI build, keep checking it until it finishes, for up to 3 hours. If it fails, fix the errors, push
+- After starting a CI build, keep checking it until it finishes, for up to 4 hours. If it fails, fix the errors, push
   and start a new build without asking, unless the user says otherwise. Then report what happened.
 - Keep this file up to date as a toolbox after each successful step, without being asked.
 - SquidBots' own rule: a published SQL file never changes; a change is a new file.
@@ -70,7 +70,7 @@ Last merged: `Zyth45/mod-playerbots`, branch `coa`, at 462adbc (3.7.0), 2026-12-
    `CRC32(CONCAT(name,idx,action_line))` in `playerbots_custom_strategy`.
 6. All `tests/*.cpp` (compiled by absolute path: some read the sources), `wincheck.py`, new defaults for level 60.
 
-## The bot pool (2026-12-26, not yet tried in game)
+## The bot pool (in use since 2026-12-26: bots get built, battleground queues pop in under a minute)
 
 `src/Bot/CoaBotPool.{h,cpp}`, rules in `CoaBotPoolRules.h` (test: `tests/coa_bot_pool_rules.cpp`), options
 `AiPlayerbot.BotPool.*`, off by default. Ours, not upstream's.
@@ -147,6 +147,10 @@ does. FTA's wardrobe is mod-transmog (`custom_transmogrification*`, `account_tra
 - Test: add `'-DFTA_GEOMETRY="<core>/src/server/scripts/Custom/TelegraphGeometry.h"'` to compile `tests/fta_marker_rules.cpp`.
 
 ## Checks
+
+- Compile every file of `src` after a merge (`-fsyntax-only`, about 950 files). `Script/Playerbots.cpp` and
+  `Db/PlayerbotsDatabase*.cpp` need the folder of `mysql.h` as an extra include path; a failure without it means nothing.
+- Build 48 (2026-12-28) is the first with SquidBots 3.7.0. It compiles and links on Windows; not yet tried in game.
 
 - Windows' headers define `near`, `far`, `small`, `hyper`, `interface`, `IN`, `OUT`, `ERROR`, `DELETE`, `NO_PRIORITY`... as macros: never use them as names (`near` broke build 40, `NO_PRIORITY` build 44, each after two hours). Linux syntax checks miss it: before every build run `tools/wincheck.py` of FTA-Build on each repository; it compares new names with every macro of the real headers.
 - Rule tests, without a server: compile each `tests/*.cpp` alone with every folder of `src` as include path, C++20.
