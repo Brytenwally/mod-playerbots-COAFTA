@@ -1585,7 +1585,8 @@ CoaBringResult CoaBringBotToLeader(Player* bot, Player* leader, char const* what
     // A bot already inside the leader's instance is brought to the leader there, never sent out (RC11g).
     bool const inLeaderInstance = bot->IsInWorld() && bot->GetMapId() == leader->GetMapId() &&
                                   bot->GetInstanceId() == leader->GetInstanceId();
-    bool const tooSmall = !inLeaderInstance && instance && !instance->IsRaid() && group &&
+    // A Dungeon Finder raid in a 5-player dungeon was sent there as a whole (mod-10-man-world raises the cap for it).
+    bool const tooSmall = !inLeaderInstance && instance && !instance->IsRaid() && group && !group->isLFGGroup() &&
                           group->GetMembersCount() > instance->GetMaxPlayers();
     bool const otherInstance = forceFar || CoaInOtherInstance(bot, leader);
     if (!tooSmall)
