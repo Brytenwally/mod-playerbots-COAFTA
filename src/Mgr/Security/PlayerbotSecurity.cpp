@@ -5,9 +5,22 @@
  */
 
 #include "PlayerbotSecurity.h"
+#include "CoaRefusalTexts.h"
+#include "CoaTwoSideGuildRules.h"
 #include "LFGMgr.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "World.h"
+
+// CoA: a guildmate of the other faction is no opponent where the core lets the factions group
+// (AllowTwoSide.Interaction.Group): a Horde player can invite and command the Alliance bots of a mixed guild.
+static bool CoaOpposing(PlayerbotAI* botAI, Player* bot, Player* other)
+{
+    return CoaTwoSideGuildRules::Refuses(botAI->IsOpposing(other),
+                                         sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GROUP),
+                                         bot->GetGuildId(), other->GetGuildId());
+}
 
 PlayerbotSecurity::PlayerbotSecurity(Player* const bot) : bot(bot)
 {
@@ -39,7 +52,7 @@ PlayerbotSecurityLevel PlayerbotSecurity::LevelFor(Player* from, DenyReason* rea
         return PLAYERBOT_SECURITY_DENY_ALL;
     }
 
-    if (botAI->IsOpposing(from))
+    if (CoaOpposing(botAI, bot, from))
     {
         if (reason)
             *reason = PLAYERBOT_DENY_OPPOSING;
@@ -50,7 +63,7 @@ PlayerbotSecurityLevel PlayerbotSecurity::LevelFor(Player* from, DenyReason* rea
     if (sPlayerbotAIConfig.IsInRandomAccountList(account))
     {
         // (duplicate check in case of faction change)
-        if (botAI->IsOpposing(from))
+        if (CoaOpposing(botAI, bot, from))
         {
             if (reason)
                 *reason = PLAYERBOT_DENY_OPPOSING;
@@ -187,25 +200,28 @@ bool PlayerbotSecurity::CheckLevelFor(PlayerbotSecurityLevel level, bool silent,
         return false;
 
     Player* master = botAI->GetMaster();
-    if (master && botAI->IsOpposing(master))
+    if (master && CoaOpposing(botAI, bot, master))
         if (master->GetSession() && !master->CanBeGameMaster())
             return false;
 
+    using CoaRefusalTexts::Refusal;
+    uint32 const locale = PlayerbotTextMgr::instance().GetLocalePriority();
+    auto const say = [locale](Refusal refusal) { return CoaRefusalTexts::Text(refusal, locale); };
     std::ostringstream out;
 
     switch (realLevel)
     {
         case PLAYERBOT_SECURITY_DENY_ALL:
-            out << "I'm kind of busy now";
+            out << say(Refusal::Busy);
             break;
         case PLAYERBOT_SECURITY_TALK:
             switch (reason)
             {
                 case PLAYERBOT_DENY_NONE:
-                    out << "I'll do it later";
+                    out << say(Refusal::Later);
                     break;
                 case PLAYERBOT_DENY_LOW_LEVEL:
-                    out << "You are too low level: |cffff0000" << uint32(from->GetLevel()) << "|cffffffff/|cff00ff00"
+                    out << say(Refusal::LowLevel) << "|cffff0000" << uint32(from->GetLevel()) << "|cffffffff/|cff00ff00"
                         << uint32(bot->GetLevel());
                     break;
                 case PLAYERBOT_DENY_GEARSCORE:
@@ -215,60 +231,60 @@ bool PlayerbotSecurity::CheckLevelFor(PlayerbotSecurityLevel level, bool silent,
                     int diff = (100 * (botGS - fromGS) / botGS);
                     int req = 12 * sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) / from->GetLevel();
 
-                    out << "Your gearscore is too low: |cffff0000" << fromGS << "|cffffffff/|cff00ff00" << botGS
+                    out << say(Refusal::GearScore) << "|cffff0000" << fromGS << "|cffffffff/|cff00ff00" << botGS
                         << " |cffff0000" << diff << "%|cffffffff/|cff00ff00" << req << "%";
                     break;
                 }
                 case PLAYERBOT_DENY_NOT_YOURS:
-                    out << "I have a master already";
+                    out << say(Refusal::NotYours);
                     break;
                 case PLAYERBOT_DENY_IS_BOT:
-                    out << "You are a bot";
+                    out << say(Refusal::IsBot);
                     break;
                 case PLAYERBOT_DENY_OPPOSING:
-                    out << "You are the enemy";
+                    out << say(Refusal::Opposing);
                     break;
                 case PLAYERBOT_DENY_DEAD:
-                    out << "I'm dead. Will do it later";
+                    out << say(Refusal::Dead);
                     break;
                 case PLAYERBOT_DENY_INVITE:
-                    out << "Invite me to your group first";
+                    out << say(Refusal::Invite);
                     break;
                 case PLAYERBOT_DENY_FAR:
                 {
-                    out << "You must be closer to invite me to your group. I am in ";
+                    out << say(Refusal::Far);
                     if (AreaTableEntry const* entry = sAreaTableStore.LookupEntry(bot->GetAreaId()))
                         out << " |cffffffff(|cffff0000" << entry->area_name[0] << "|cffffffff)";
                     break;
                 }
                 case PLAYERBOT_DENY_FULL_GROUP:
-                    out << "I am in a full group. Will do it later";
+                    out << say(Refusal::FullGroup);
                     break;
                 case PLAYERBOT_DENY_IS_LEADER:
-                    out << "I am currently leading a group. I can invite you if you want.";
+                    out << say(Refusal::IsLeader);
                     break;
                 case PLAYERBOT_DENY_NOT_LEADER:
                     if (Player* leader = botAI->GetGroupLeader())
-                        out << "I am in a group with " << leader->GetName() << ". You can ask him for invite.";
+                        out << CoaRefusalTexts::InGroupWith(leader->GetName(), locale);
                     else
-                        out << "I am in a group with someone else. You can ask him for invite.";
+                        out << say(Refusal::InGroup);
                     break;
                 case PLAYERBOT_DENY_BG:
-                    out << "I am in a queue for BG. Will do it later";
+                    out << say(Refusal::QueueBg);
                     break;
                 case PLAYERBOT_DENY_LFG:
-                    out << "I am in a queue for dungeon. Will do it later";
+                    out << say(Refusal::QueueLfg);
                     break;
                 default:
-                    out << "I can't do that";
+                    out << say(Refusal::Cannot);
                     break;
             }
             break;
         case PLAYERBOT_SECURITY_INVITE:
-            out << "Invite me to your group first";
+            out << say(Refusal::Invite);
             break;
         default:
-            out << "I can't do that";
+            out << say(Refusal::Cannot);
             break;
     }
 

@@ -66,7 +66,70 @@ int main()
     Ring botRing(2), channelRing(200);
     botRing.Push(1);
     channelRing.Push(2);
-    assert(!Draw(bank, "greet_pass", 0, 2, ARCH_NONE, false, &botRing, &channelRing, {{"player", "Jaina"}}, rng).line);
+    // Both lines said already: the one said the longest ago, never silence for good (3.7).
+    channelRing.Push(1);
+    assert(channelRing.Age(1) == 0 && channelRing.Age(2) == 1 && channelRing.Age(3) == SIZE_MAX);
+    {
+        Ring const none(50);
+        for (int i = 0; i < 50; ++i)
+            assert(Draw(bank, "greet_pass", 0, 2, ARCH_NONE, false, &none, &channelRing, {{"player", "Jaina"}}, rng)
+                       .line->id == 2);
+    }
+    // A place with 20 lines and a ring of 200: 500 draws, all said, and no line again within the 9 before it.
+    {
+        Bank twenty;
+        for (uint32_t id = 1; id <= 20; ++id)
+            twenty.Add(L(id, "dsim_lfm", 0, "line"));
+        Ring place(200);
+        for (int i = 0; i < 500; ++i)
+        {
+            Pick const p = Draw(twenty, "dsim_lfm", 0, 2, ARCH_NONE, false, nullptr, &place, {}, rng);
+            assert(p.line && place.Age(p.line->id) >= 9);
+            place.Push(p.line->id);
+        }
+    }
+
+    // A new line that cannot be filled does not keep the situation silent.
+    {
+        Bank two;
+        two.Add(L(1, "s", 0, "hey"));
+        two.Add(L(2, "s", 0, "%subzone is nice"));
+        Ring place(200);
+        place.Push(1);
+        assert(Draw(two, "s", 0, 2, ARCH_NONE, false, nullptr, &place, {}, rng).line->id == 1);
+    }
+
+    // The hour: "evening all" in the evening, "gn" at night, "morning" in the morning; "tonight" from noon.
+    assert(DayPartOf("evening all") == DAY_EVENING && DayPartOf("Evening, %player!") == DAY_EVENING);
+    assert(DayPartOf("bonsoir la guilde") == DAY_EVENING && DayPartOf("abend, was ist der plan?") == DAY_EVENING);
+    assert(DayPartOf("LFG %dungeon, %role, free all evening") == DAY_ANY);
+    assert(DayPartOf("morning all") == DAY_MORNING && DayPartOf("guten morgen ironforge") == DAY_MORNING);
+    assert(DayPartOf("morning... or whatever time it is") == DAY_ANY);
+    assert(DayPartOf("bonjour... ou bonsoir, je sais plus") == DAY_ANY);
+    assert(DayPartOf("time for bed, gn") == DAY_NIGHT && DayPartOf("bonne nuit !") == DAY_NIGHT);
+    for (char const* s : {"night all", "night!", "night all o/", "night %player", "nacht!", "nacht alle o/", "night night"})
+        assert(DayPartOf(s) == DAY_NIGHT);
+    for (char const* s : {"night elves are the best", "Night elf haben die besten ohren", "night shift reporting in", "night owls unite",
+                          "nachtschicht meldet sich", "nachts farmen ist das beste", "bonjour la guilde"})
+        assert(DayPartOf(s) == DAY_ANY);
+    assert(DayPartOf("bonjour la guilde, qui est debout ce matin ?") == DAY_MORNING);
+    assert(DayPartOf("what's the plan tonight?") == DAY_TONIGHT && DayPartOf("wer macht heut abend brd") == DAY_TONIGHT);
+    assert(DayPartOf("razorfen downs morgen, lf heal") == DAY_ANY && DayPartOf("signed up") == DAY_ANY);
+    assert(DayPartOf("") == DAY_ANY);
+    assert(!FitsHour(DAY_EVENING, 9) && FitsHour(DAY_EVENING, 17) && FitsHour(DAY_EVENING, 4) && !FitsHour(DAY_EVENING, 5));
+    assert(FitsHour(DAY_MORNING, 5) && !FitsHour(DAY_MORNING, 12) && !FitsHour(DAY_NIGHT, 19) && FitsHour(DAY_NIGHT, 5));
+    assert(!FitsHour(DAY_TONIGHT, 11) && FitsHour(DAY_TONIGHT, 12) && FitsHour(DAY_EVENING, -1));
+    {
+        Bank hours;
+        hours.Add(L(1, "guild_login", 0, "evening all"));
+        hours.Add(L(2, "guild_login", 0, "hey all"));
+        for (int i = 0; i < 100; ++i)
+            assert(Draw(hours, "guild_login", 0, 2, ARCH_NONE, false, nullptr, nullptr, {}, rng, Who{0, 0, 0, 9}).line->id == 2);
+        std::set<uint32_t> late;
+        for (int i = 0; i < 100; ++i)
+            late.insert(Draw(hours, "guild_login", 0, 2, ARCH_NONE, false, nullptr, nullptr, {}, rng, Who{0, 0, 0, 21}).line->id);
+        assert(late.size() == 2);
+    }
     botRing.Push(9);
     botRing.Push(10);  // the ring forgets the oldest id
     assert(!botRing.Has(1) && botRing.Size() == 2);
@@ -291,6 +354,52 @@ int main()
            !AsksPrice(NormalizeWhisper("send it")));
     assert(DeclinesDeal(NormalizeWhisper("no thanks")) && DeclinesDeal(NormalizeWhisper("trop cher")) &&
            !DeclinesDeal(NormalizeWhisper("ok")));
+    // German: the quotes ask for a "ja" (3.7: it sold nothing).
+    for (char const* line : {"ja", "Ja!", "ja bitte", "ja, schick's"})
+    {
+        std::string low = line;
+        low[0] = low[0] == 'J' ? 'j' : low[0];
+        assert(ConfirmsDeal(NormalizeWhisper(low), low, 1) && !DeclinesDeal(NormalizeWhisper(low)));
+    }
+    for (char const* line : {"das ist ja teuer", "ja aber zu teuer", "ja nicht", "ja, was kostet das?", "naja", "nein",
+                             "ja wie viel denn", "ok wie teuer?", "ok was kostet das", "ja moment", "ja warte mal",
+                             "ja später", "ja gleich", "ja danke, kein interesse", "ja vielleicht", "ja mal sehen",
+                             "ja wer bist du", "ja was denn", "ja keine lust"})
+        assert(!ConfirmsDeal(NormalizeWhisper(line), line, 1));
+    // A Trade offer is made to all: a lone yes takes it only once the bot told this player its price.
+    {
+        std::string const cloth = "|cffffffff|hitem:2589:0:0:0:0:0:0:0:0|h[linen cloth]|h|r";
+        auto offer = [](std::string const& line, bool told) {
+            return AnswerToOffer(NormalizeWhisper(line), line, 2589, told);
+        };
+        for (char const* line : {"ok", "yes", "oui", "sure", "k", "ja", "ja bitte"})
+            assert(offer(line, false) == OfferAnswer::Quote && offer(line, true) == OfferAnswer::Yes);
+        for (char const* line : {"send it", "deal", "je prends"})
+            assert(offer(line, false) == OfferAnswer::Yes);
+        assert(offer("ja " + cloth, false) == OfferAnswer::Yes && offer("ok " + cloth, false) == OfferAnswer::Yes);
+        assert(offer("ja, was kostet das?", true) == OfferAnswer::Quote && offer("nein", true) == OfferAnswer::No);
+        // A refusal wins over the "ok" before it, and over the strong words.
+        for (char const* line : {"ok too expensive", "ok no thanks", "ok trop cher", "ok, zu teuer", "no deal", "nah",
+                                 "yes but too much"})
+            assert(offer(line, true) == OfferAnswer::No && offer(line, false) == OfferAnswer::No);
+        assert(offer("no thanks " + cloth, true) == OfferAnswer::No);
+        assert(offer("no, how much ?", true) == OfferAnswer::Quote);
+        // The price counts once said, for 5 minutes.
+        PriceSaid said;
+        assert(!PriceHeard(said, false, 1000));
+        NotePrice(said, false, 5000);
+        assert(!PriceHeard(said, true, 4000) && !PriceHeard(said, false, 4999));
+        assert(!PriceHeard(said, true, 5100));  // due, its line not played yet
+        assert(PriceHeard(said, false, 5000) && PriceHeard(said, false, 5000 + PRICE_HOLDS_MS - 1));
+        assert(!PriceHeard(said, false, 5000 + PRICE_HOLDS_MS));
+        NotePrice(said, true, 100000);  // asked again: the first one still counts, for longer
+        assert(PriceHeard(said, false, 50000) && PriceHeard(said, false, 100000 + PRICE_HOLDS_MS - 1));
+        NotePrice(said, false, 900000);  // asked again too late: from the new one only
+        assert(!PriceHeard(said, false, 899999) && PriceHeard(said, false, 900000));
+        assert(offer("lol", false) == OfferAnswer::Other && offer("ja vielleicht", true) == OfferAnswer::Other);
+    }
+    for (char const* line : {"nein", "nee danke", "zu teuer"})
+        assert(DeclinesDeal(NormalizeWhisper(line)));
     // An artisan's quote: "can you make it?" is not a yes; only the strong words ship at once.
     assert(!SaysSendIt(NormalizeWhisper("can you make a wand?")) && !SaysSendIt(NormalizeWhisper("ok how much")));
     assert(SaysSendIt(NormalizeWhisper("make me one, send it cod")) && SaysSendIt(NormalizeWhisper("fais-m'en une, envoie")));
@@ -439,6 +548,21 @@ int main()
 // 29/11: a French line from an enUS client gets French; a request to group gets its reason, never a draw.
     {
         auto nw = [](char const* line) { return NormalizeWhisper(line); };
+        // The language of a line, never of the item it links (3.7: "combien [robe of the magi]" read as English).
+        {
+            std::string const robe = "|cff1eff00|hitem:14152:0:0:0:0:0:0:0:60|h[robe of the magi and you]|h|r";
+            assert(WithoutLinks("kannst du mir " + robe + " machen?") == "kannst du mir     machen?");
+            assert(WithoutLinks("|cff1eff00|Hitem:14152:0|h[Robe of the Magi]|h|r x2") == "    x2");
+            assert(WithoutLinks("no link") == "no link" && WithoutLinks("").empty() && WithoutLinks("a|") == "a|");
+            assert(WithoutLinks("|cff") == " " && WithoutLinks("|hitem:1") == " item:1");
+            assert(NormalizeWhisper(WithoutLinks("tu peux faire " + robe + " ?")) == " tu peux faire ");
+            assert(LineLocaleOf(NormalizeWhisper("tu fais " + robe), 0) == 0 && LineLocaleOf(NormalizeWhisper(WithoutLinks("tu fais " + robe)), 0) == 2);
+            assert(NormalizeWhisper(WithoutLinks(robe)) == " ");
+            assert(NormalizeWhisper(WithoutLinks("combien " + robe + " ?")) == " combien ");
+            // The deal itself reads the whole line, its link kept.
+            std::string const send = "make me " + robe + ", send it cod";
+            assert(SaysSendIt(NormalizeWhisper(send)) && ConfirmsDeal(" oui ", "oui", 14152));
+        }
         assert(LineLocaleOf(nw("salut, tu fais quoi de beau ?"), 0) == 2 && LineLocaleOf(nw("on groupe ?"), 0) == 2);
         assert(LineLocaleOf(nw("tu veux grouper ?"), 0) == 2 && LineLocaleOf(nw("ça va ?"), 0) == 2);
         assert(LineLocaleOf(nw("what's your class?"), 2) == 0 && LineLocaleOf(nw("hey, wanna group?"), 2) == 0);
@@ -470,6 +594,12 @@ int main()
     assert(NightSelfLfg("idle_lfg", "zul'farrak lfg, anyone need a lvl 48 druid") ==
            "zul'farrak lfg, anyone need a %level %class");
     assert(NightSelfLfg("idle_lfg", "53 warr lfg 40+ group") == "%level %class lfg 40+ group");
+    // 3.6.2: the class first ("druid lvl 50", the night bank's lines 5035 and 5042).
+    assert(NightSelfLfg("idle_lfg", "lfg blackrock depths, druid lvl 50, hi there everyone") ==
+           "lfg blackrock depths, %level %class, hi there everyone");
+    assert(NightSelfLfg("idle_lfg", "hi, hunter lvl 50 lfg, need healers") == "hi, %level %class lfg, need healers");
+    assert(NightSelfLfg("idle_lfg", "lfg, mage level 30 here") == "lfg, %level %class here");
+    assert(NightSelfLfg("idle_lfg", "lfg, rogue lvl, need tank") == "lfg, rogue lvl, need tank");
     // Counts and other events stay: "3 dps", "2 heals", someone else's level and class.
     assert(NightSelfLfg("idle_lfg", "lfg deadmines, need 3 dps") == "lfg deadmines, need 3 dps");
     assert(NightSelfLfg("idle_server", "just lost a duel to a level 5 rogue") == "just lost a duel to a level 5 rogue");
@@ -484,5 +614,17 @@ int main()
     assert(GuildMilestone(20, 19, 10) == 0);
     assert(GuildMilestone(11, 12, 1) == 12);
     assert(GuildMilestone(9, 10, 0) == 0);
+    // A guild member comes online (3.7). A bot has no PlayerbotAI yet at its login: only its session tells it from a
+    // player. "No PlayerbotAI" alone (the rule before) made it a player: greeted, and counted as a reader.
+    {
+        bool const player = ReadsGuildChat(false, false);
+        bool const botAtLogin = ReadsGuildChat(true, false);
+        assert(player && !botAtLogin && !ReadsGuildChat(true, true) && !ReadsGuildChat(false, true));
+        assert(OnGuildLogin(player, false, false) == GuildLogin::Greeted);
+        assert(OnGuildLogin(player, false, true) == GuildLogin::Greeted);
+        assert(OnGuildLogin(botAtLogin, true, false) == GuildLogin::Nothing);  // nobody to read it
+        assert(OnGuildLogin(botAtLogin, true, true) == GuildLogin::SaysHello);
+        assert(OnGuildLogin(botAtLogin, false, true) == GuildLogin::Nothing);  // an alt or a class bot
+    }
     return 0;
 }

@@ -10,9 +10,12 @@
 
 #include "CoaHazardVacate.h"
 
+#include "CoaBossMoves.h"
 #include "CoaGardesConfig.h"
 #include "CoaGroupTank.h"
 #include "CoaHazard.h"
+#include "CoaManastormZones.h"
+#include "CoaWakingTears.h"
 #include "DetourExtended.h"
 #include "DetourNavMesh.h"
 #include "DetourNavMeshQuery.h"
@@ -103,7 +106,8 @@ bool CoaHazardVacateTrigger::IsActive()
 
     // Cheap map early-out before anything touches game state. HasAnyHazard, not HasEmitters: Scholomance registers
     // only a ground pool and a creature-only gate would make the retreat inert there.
-    if (!CoaHazardRegistry::HasAnyHazard(bot->GetMapId()))
+    if (!CoaHazardRegistry::HasAnyHazard(bot->GetMapId(), sPlayerbotAIConfig.coaCombatBossPoolsEnable) &&
+        !CoaWakingTears::InUse(bot) && !CoaManastormZones::InUse(bot))
         return false;
 
     if (!VacateEnabled() || !CoaGroupTank::ModuleGuardActs(bot, CoaGroundHazardsGuard))
@@ -204,6 +208,12 @@ bool CoaHazardVacateAction::Execute(Event /*event*/)
 
         MoveTo(map->GetId(), snap.x, snap.y, snap.z, /*idle*/ false, /*react*/ false, /*normal_only*/ false,
                /*exact_waypoint*/ false, MovementPriority::MOVEMENT_COMBAT);
+        if (CoaHazardRegistry::HasBossPools(bot->GetMapId()) && sPlayerbotAIConfig.coaCombatBossPoolsEnable)
+            CoaBossMoves::Sign(bot, "leaves a pool");
+        else if (CoaWakingTears::InUse(bot))
+            CoaBossMoves::Sign(bot, "leaves a tear");
+        else if (CoaManastormZones::InUse(bot))
+            CoaBossMoves::Sign(bot, "leaves a Manastorm zone");
         _fleeTo = Position(snap.x, snap.y, snap.z, 0.0f);
         _fleeToValid = true;
         _fleeSetAtMs = nowMs;

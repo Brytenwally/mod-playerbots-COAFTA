@@ -36,6 +36,21 @@ enum Channel : uint8_t
     CH_PARTY = 10,
 };
 
+// A guild member who reads the guild chat at a client: no bot's session, no PlayerbotAI (a selfbot has one). The
+// session is the proof during a login: a bot gets its PlayerbotAI only after OnPlayerLogin, so it passed for a player
+// there (3.7: guildmates greeted every bot that came online, with nobody to read it, and no bot said its own hello).
+inline bool ReadsGuildChat(bool botSession, bool hasBotAI) { return !botSession && !hasBotAI; }
+
+// What the guild chat says of a member who comes online: a guildmate greets a real player; a random bot says hello
+// itself, only while a real player of the guild is online to read it; the other bots (alts, class bots): nothing.
+enum class GuildLogin : uint8_t { Nothing, Greeted, SaysHello };
+inline GuildLogin OnGuildLogin(bool reader, bool randomBot, bool readerOnline)
+{
+    if (reader)
+        return GuildLogin::Greeted;
+    return randomBot && readerOnline ? GuildLogin::SaysHello : GuildLogin::Nothing;
+}
+
 // The channel a line is said on: the situation's, unless the caller asks another (whisper first, then party, then
 // /say). 3.4.1: React set the situation's channel AFTER these options, so the bank's answer to a party or /say line
 // (a "wh_" situation) went out as a whisper since 13/11.
@@ -76,15 +91,88 @@ struct Line
     uint8_t race = 0;   // night bank filters (0: any): the bot's race, class, zone
     uint8_t cls = 0;
     uint32_t zone = 0;
+    uint8_t dayPart = 0;  // DayPart, read from the text when the bank takes the line
 };
 
-// The bot a line is drawn for (the night bank's filters).
+// The bot a line is drawn for (the night bank's filters), and the hour it speaks at.
 struct Who
 {
     uint8_t race = 0;
     uint8_t cls = 0;
     uint32_t zone = 0;
+    int hour = -1;  // the server's local hour, 0-23; -1: not known, every line fits
 };
+
+// The hours a line makes sense at, from its own words ("evening all" was said at 9 in the morning, 3.7).
+enum DayPart : uint8_t
+{
+    DAY_ANY = 0,
+    DAY_MORNING = 1,  // "morning all": 5 to 11
+    DAY_EVENING = 2,  // "evening all": 17 to 4
+    DAY_NIGHT = 3,    // "gn": 20 to 5
+    DAY_TONIGHT = 4,  // "a run tonight?": noon to 4
+};
+
+inline uint8_t DayPartOf(std::string const& text)
+{
+    // The words alone, one space around each: "Evening, %player!" is " evening player ".
+    std::string words = " ";
+    for (char const c : text)
+    {
+        unsigned char const u = static_cast<unsigned char>(c);
+        if (u >= 'A' && u <= 'Z')
+            words += char(u + 32);
+        else if ((u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u >= 0x80)
+            words += c;
+        else if (words.back() != ' ')
+            words += ' ';
+    }
+    if (words.back() != ' ')
+        words += ' ';
+    auto has = [&words](char const* w) { return words.find(w) != std::string::npos; };
+    auto starts = [&words](char const* w) { return words.rfind(w, 0) == 0; };
+
+    bool const morning = starts(" morning ") || has(" good morning ") || has(" guten morgen ") ||
+                         (starts(" bonjour ") && has(" ce matin "));
+    bool const evening = starts(" evening ") || has(" good evening ") || has(" bonsoir ") || starts(" abend ") ||
+                         starts(" nabend ") || starts(" n abend ") || has(" guten abend ");
+    // Both in one line, or "morning... or whatever time it is": the joke is that the speaker does not know.
+    if ((morning && evening) || has(" whatever time ") || (evening && has(" bonjour ")))
+        return DAY_ANY;
+    if (morning)
+        return DAY_MORNING;
+    if (evening)
+        return DAY_EVENING;
+    // "night all", "nacht!"; not "night elves are...", "night shift reporting in".
+    static char const* const notBye[] = {" night elf ", " night elves ", " night shift ", " night owls ", " night owl ", " night elfs "};
+    bool night = starts(" night ") || starts(" nacht ");
+    for (char const* other : notBye)
+        night = night && !starts(other);
+    if (night || has(" gn ") || has(" gn8 ") || has(" good night ") || has(" bonne nuit ") || has(" gute nacht "))
+        return DAY_NIGHT;
+    if (has(" tonight ") || has(" ce soir ") || has(" heute abend ") || has(" heut abend "))
+        return DAY_TONIGHT;
+    return DAY_ANY;
+}
+
+inline bool FitsHour(uint8_t dayPart, int hour)
+{
+    if (hour < 0)
+        return true;
+    switch (dayPart)
+    {
+        case DAY_MORNING:
+            return hour >= 5 && hour < 12;
+        case DAY_EVENING:
+            return hour >= 17 || hour < 5;
+        case DAY_NIGHT:
+            return hour >= 20 || hour < 6;
+        case DAY_TONIGHT:
+            return hour >= 12 || hour < 5;
+        default:
+            return true;
+    }
+}
 
 struct Rule
 {
@@ -416,6 +504,42 @@ inline std::string NormalizeWhisper(std::string const& lowered)
     return out;
 }
 
+// A line without its links and colours, a space in their place: what the player wrote themself. An item's name is in
+// the client's language, not the player's ("combien [Robe of the Magi] ?" was read as English). Any case of "|H".
+inline std::string WithoutLinks(std::string const& line)
+{
+    auto mark = [&line](std::size_t from) {
+        for (std::size_t i = from; i + 1 < line.size(); ++i)
+            if (line[i] == '|' && (line[i + 1] == 'h' || line[i + 1] == 'H'))
+                return i;
+        return std::string::npos;
+    };
+    std::string out;
+    for (std::size_t i = 0; i < line.size();)
+    {
+        if (line[i] != '|' || i + 1 >= line.size())
+        {
+            out += line[i++];
+            continue;
+        }
+        char const kind = line[i + 1];
+        std::size_t next = i + 2;
+        if (kind == 'c' || kind == 'C')
+            next = i + 10;  // |cAARRGGBB
+        else if (kind == 'h' || kind == 'H')
+        {
+            // |Hdata|h[name]|h
+            std::size_t const name = mark(i + 2);
+            std::size_t const end = name == std::string::npos ? name : mark(name + 2);
+            if (end != std::string::npos)
+                next = end + 2;
+        }
+        out += ' ';
+        i = std::min(next, line.size());
+    }
+    return out;
+}
+
 // The intent of a normalized whisper: the first intent (by priority) one of whose keywords is in it, else
 // "fallback".
 inline std::string Classify(std::string const& normalized, std::vector<Intent> const& intents)
@@ -632,7 +756,8 @@ inline bool AsksPrice(std::string const& normalized)
 {
     static char const* const price[] = {" how much ", " price ", " pc ", " cost ", " costs ", " how many g ",
                                         " what do you want for ", " what u want for ", " hm ", " combien ", " prix ",
-                                        " coute ", " coûte ", " tu le vends ", " tu la vends ", " tu en veux "};
+                                        " coute ", " coûte ", " tu le vends ", " tu la vends ", " tu en veux ",
+                                        " wie viel ", " wieviel ", " kostet ", " wie teuer ", " preis "};
     for (char const* word : price)
         if (normalized.find(word) != std::string::npos)
             return true;
@@ -664,7 +789,7 @@ inline bool NamesItem(std::string const& lowered, uint32_t itemId)
 // cloth COD): it names the item, the bot quotes and waits. A trade or craft word alone ("wts", "how much", "do you
 // sell") is never a yes either.
 // normalized: NormalizeWhisper; lowered: the whisper in lower case, item links kept ("|hitem:<id>:").
-inline bool ConfirmsDeal(std::string const& normalized, std::string const& /*lowered*/, uint32_t /*itemId*/)
+inline bool PlainYes(std::string const& normalized)
 {
     if (SaysSendIt(normalized))
         return true;
@@ -678,16 +803,77 @@ inline bool ConfirmsDeal(std::string const& normalized, std::string const& /*low
     return false;
 }
 
+// A German yes ("sag ja und ich schick's", the bank's craft quotes): "ja" opens the answer; inside a line it is a mere
+// filler ("das ist ja teuer"), and "ja, warte" is not yet one.
+inline bool GermanYes(std::string const& normalized)
+{
+    if (normalized.rfind(" ja ", 0) != 0 || AsksPrice(normalized))
+        return false;
+    for (char const* word : {" aber ", " nicht ", " teuer ", " nein ", " nee ", " moment ", " warte ", " später ", " spater ",
+                             " gleich ", " kein ", " keine ", " vielleicht ", " sehen ", " wer ", " was "})
+        if (normalized.find(word) != std::string::npos)
+            return false;
+    return true;
+}
+
+// The answer to a quote the bot whispered to this very player (CoA Economy keeps it 5 minutes): a yes in any language.
+inline bool ConfirmsDeal(std::string const& normalized, std::string const& /*lowered*/, uint32_t /*itemId*/)
+{
+    return PlainYes(normalized) || GermanYes(normalized);
+}
+
+// A clear no to a deal ("no", "too much", "non", "trop cher"): the bot forgets it.
+inline bool DeclinesDeal(std::string const& normalized)
+{
+    static char const* const no[] = {" no ", " nah ", " nope ", " no thanks ", " too much ", " too expensive ",
+                                     " pass ", " nvm ", " non ", " trop cher ", " laisse tomber ", " tant pis ",
+                                     " nein ", " nee ", " zu teuer "};
+    for (char const* word : no)
+        if (normalized.find(word) != std::string::npos)
+            return true;
+    return false;
+}
+
 // What a whisper to a bot with a live offer (its WTS) does: a clear yes closes the deal; a price question or the
 // item named gets the price and the offer stays open, waiting for a yes; anything else gets the usual answer.
-enum class OfferAnswer : uint8_t { Yes, Quote, Other };
-inline OfferAnswer AnswerToOffer(std::string const& normalized, std::string const& lowered, uint32_t itemId)
+// No: a refusal, even after an "ok" ("ok too expensive"): nothing is sold, the usual answer.
+enum class OfferAnswer : uint8_t { Yes, Quote, No, Other };
+// priceTold: the bot whispered its price to this very player. The announce was made to all: before that, a lone "ok" may
+// answer something else, so it gets the price first (3.7: an "ok" in a chat mailed the item, cash on delivery). The
+// strong words ("send it", "deal") and a yes that links the item need no price told.
+inline OfferAnswer AnswerToOffer(std::string const& normalized, std::string const& lowered, uint32_t itemId,
+                                 bool priceTold = true)
 {
-    if (ConfirmsDeal(normalized, lowered, itemId))
+    if (DeclinesDeal(normalized))
+        return AsksPrice(normalized) ? OfferAnswer::Quote : OfferAnswer::No;
+    if (SaysSendIt(normalized))
         return OfferAnswer::Yes;
+    if (PlainYes(normalized) || GermanYes(normalized))
+        return priceTold || NamesItem(lowered, itemId) ? OfferAnswer::Yes : OfferAnswer::Quote;
     if (AsksPrice(normalized) || NamesItem(lowered, itemId))
         return OfferAnswer::Quote;
     return OfferAnswer::Other;
+}
+
+// The price a bot whispers to one player for its Trade offer. It counts once it is said (the bot types it first: two
+// quick "ok" bought before the price was read), and for 5 minutes, as an artisan's quote.
+constexpr uint64_t PRICE_HOLDS_MS = 5 * 60 * 1000;
+struct PriceSaid
+{
+    uint64_t dueMs = 0;    // when the price is said (its line of the queue); 0: never asked
+    uint64_t untilMs = 0;  // a yes counts until then
+};
+// queued: that line still waits in the queue.
+inline bool PriceHeard(PriceSaid const& said, bool queued, uint64_t nowMs)
+{
+    return said.dueMs && !queued && nowMs >= said.dueMs && nowMs < said.untilMs;
+}
+// The price goes out again: one already heard still counts meanwhile, for longer.
+inline void NotePrice(PriceSaid& said, bool heard, uint64_t dueMs)
+{
+    if (!heard)
+        said.dueMs = dueMs;
+    said.untilMs = dueMs + PRICE_HOLDS_MS;
 }
 
 // A whisper that says yes to the bot's own Trade announce (WTS: the item goes by mail, cash on delivery): only a
@@ -696,18 +882,7 @@ inline OfferAnswer AnswerToOffer(std::string const& normalized, std::string cons
 inline bool AcceptsOffer(std::string const& /*intent*/, std::string const& normalized, std::string const& lowered,
                          uint32_t itemId)
 {
-    return ConfirmsDeal(normalized, lowered, itemId);
-}
-
-// A clear no to a deal ("no", "too much", "non", "trop cher"): the bot forgets it.
-inline bool DeclinesDeal(std::string const& normalized)
-{
-    static char const* const no[] = {" no ", " nah ", " nope ", " no thanks ", " too much ", " too expensive ",
-                                     " pass ", " nvm ", " non ", " trop cher ", " laisse tomber ", " tant pis "};
-    for (char const* word : no)
-        if (normalized.find(word) != std::string::npos)
-            return true;
-    return false;
+    return AnswerToOffer(normalized, lowered, itemId) == OfferAnswer::Yes;
 }
 
 // A whisper about guilds ("looking for a guild?", "want to join?"): the answer says what the bot would really do.
@@ -828,7 +1003,11 @@ struct Bank
     std::map<uint8_t, std::vector<Intent>> intents;  // sorted by priority
     std::map<uint8_t, std::vector<std::pair<std::string, std::string>>> slang;  // longest phrases first
 
-    void Add(Line line) { lines[line.situation][line.locale].push_back(std::move(line)); }
+    void Add(Line line)
+    {
+        line.dayPart = DayPartOf(line.text);
+        lines[line.situation][line.locale].push_back(std::move(line));
+    }
 
     void AddIntent(uint8_t locale, uint32_t priority, std::string const& intent, std::string const& keywords)
     {
@@ -911,6 +1090,12 @@ public:
             ids_.pop_front();
     }
     size_t Size() const { return ids_.size(); }
+    // How many lines were said since this one: 0 the last said, SIZE_MAX not in the ring.
+    size_t Age(uint32_t id) const
+    {
+        auto const it = std::find(ids_.rbegin(), ids_.rend(), id);
+        return it == ids_.rend() ? SIZE_MAX : size_t(it - ids_.rbegin());
+    }
 
 private:
     size_t size_;
@@ -926,6 +1111,8 @@ struct Pick
 // The draw: the lines of the situation (locale, then English), of the bot's level band or of any band, outside both
 // rings, rare lines only when rareRoll; weighted by the bot's soul. A line whose placeholders do not all fill is
 // skipped and the draw goes on with the others.
+// Every line of the situation in a ring: the half said the longest ago is drawn from. The ring of a place (200 lines)
+// is longer than most situations (20 lines), which went silent there for good, until the next start (3.7).
 inline Pick Draw(Bank const& bank, std::string const& situation, uint8_t locale, uint8_t levelBand, Archetype soul,
                  bool rareRoll, Ring const* botRing, Ring const* channelRing,
                  std::map<std::string, std::string> const& values, Rng const& rng, Who const& who = Who{})
@@ -936,6 +1123,7 @@ inline Pick Draw(Bank const& bank, std::string const& situation, uint8_t locale,
         return pick;
 
     std::vector<Line const*> pool;
+    std::vector<std::pair<size_t, Line const*>> said;  // its age in the rings, the line
     for (Line const& line : *all)
     {
         if (line.levelBand && line.levelBand != levelBand)
@@ -945,37 +1133,57 @@ inline Pick Draw(Bank const& bank, std::string const& situation, uint8_t locale,
             continue;
         if (line.rare && !rareRoll)
             continue;
-        if ((botRing && botRing->Has(line.id)) || (channelRing && channelRing->Has(line.id)))
+        if (!FitsHour(line.dayPart, who.hour))
             continue;
-        pool.push_back(&line);
+        size_t const age = std::min(botRing ? botRing->Age(line.id) : SIZE_MAX,
+                                    channelRing ? channelRing->Age(line.id) : SIZE_MAX);
+        if (age != SIZE_MAX)
+            said.emplace_back(age, &line);
+        else
+            pool.push_back(&line);
     }
 
-    while (!pool.empty())
-    {
-        uint32_t total = 0;
-        for (Line const* l : pool)
-            total += soul == ARCH_NONE ? 10u : l->weight[soul];
-        if (total == 0)
-            return pick;
-        uint32_t roll = rng.between(0, total - 1);
-        size_t chosen = 0;
-        for (; chosen < pool.size(); ++chosen)
+    auto drawFrom = [&](std::vector<Line const*> from) {
+        while (!from.empty())
         {
-            uint32_t const w = soul == ARCH_NONE ? 10u : pool[chosen]->weight[soul];
-            if (roll < w)
-                break;
-            roll -= w;
+            uint32_t total = 0;
+            for (Line const* l : from)
+                total += soul == ARCH_NONE ? 10u : l->weight[soul];
+            if (total == 0)
+                return;
+            uint32_t roll = rng.between(0, total - 1);
+            size_t chosen = 0;
+            for (; chosen < from.size(); ++chosen)
+            {
+                uint32_t const w = soul == ARCH_NONE ? 10u : from[chosen]->weight[soul];
+                if (roll < w)
+                    break;
+                roll -= w;
+            }
+            Line const* line = from[std::min(chosen, from.size() - 1)];
+            std::string filled;
+            if (Fill(line->text, values, filled))
+            {
+                pick.line = line;
+                pick.text = filled;
+                return;
+            }
+            from.erase(std::find(from.begin(), from.end(), line));
         }
-        Line const* line = pool[std::min(chosen, pool.size() - 1)];
-        std::string filled;
-        if (Fill(line->text, values, filled))
-        {
-            pick.line = line;
-            pick.text = filled;
-            return pick;
-        }
-        pool.erase(std::find(pool.begin(), pool.end(), line));
-    }
+    };
+    drawFrom(std::move(pool));
+    if (pick.line)
+        return pick;
+
+    // Nothing new to say: the lines whose placeholders fill, the oldest half.
+    std::string filled;
+    std::erase_if(said, [&](auto const& s) { return !Fill(s.second->text, values, filled); });
+    std::stable_sort(said.begin(), said.end(), [](auto const& a, auto const& b) { return a.first > b.first; });
+    said.resize((said.size() + 1) / 2);
+    std::vector<Line const*> oldest;
+    for (auto const& [age, line] : said)
+        oldest.push_back(line);
+    drawFrom(std::move(oldest));
     return pick;
 }
 
@@ -1032,8 +1240,9 @@ inline std::string NightSelfLfg(std::string const& event, std::string const& tex
     if (event != "idle_lfg")
         return text;
     static std::regex const self(
-        R"(\b(?:(?:lvl|level|lv)\s*)?\d{1,2}\s+(?:warrior|warr|paladin|pala|pally|priest|rogue|hunter|mage|warlock|)"
-        R"(lock|druid|shaman|death knight|dk)\b(?:\s+lvl\b)?)",
+        R"(\b(?:(?:(?:lvl|level|lv)\s*)?\d{1,2}\s+(?:warrior|warr|paladin|pala|pally|priest|rogue|hunter|mage|warlock|)"
+        R"(lock|druid|shaman|death knight|dk)\b(?:\s+lvl\b)?|(?:warrior|warr|paladin|pala|pally|priest|rogue|hunter|)"
+        R"(mage|warlock|lock|druid|shaman|death knight|dk)\s+(?:lvl|level|lv)\s*\d{1,2}\b))",  // or "druid lvl 50"
         std::regex::icase);
     return std::regex_replace(text, self, "%level %class");
 }

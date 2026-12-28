@@ -7,6 +7,7 @@
 #include "LfgActions.h"
 #include "CoaBotPool.h"
 #include "CoaLfgRules.h"
+#include "CoaLfgGearRules.h"
 #include "CoaWorldLfgLevelRules.h"
 #include "AiFactory.h"
 #include "ItemVisitors.h"
@@ -26,6 +27,17 @@
 using namespace lfg;
 
 bool LfgJoinAction::Execute(Event /*event*/) { return JoinLFG(); }
+
+uint32 LfgJoinAction::CoaWornPieces(Player* bot)
+{
+    uint32 worn = 0;
+    for (uint8 slot : {EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_SHOULDERS, EQUIPMENT_SLOT_CHEST, EQUIPMENT_SLOT_WAIST,
+                       EQUIPMENT_SLOT_LEGS, EQUIPMENT_SLOT_FEET, EQUIPMENT_SLOT_WRISTS, EQUIPMENT_SLOT_HANDS,
+                       EQUIPMENT_SLOT_BACK, EQUIPMENT_SLOT_MAINHAND})
+        if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            ++worn;
+    return worn;
+}
 
 uint32 LfgJoinAction::GetRoles() { return RolesOf(bot); }
 
@@ -125,7 +137,10 @@ uint32 LfgJoinAction::RolesOf(Player* bot)
 
 bool LfgJoinAction::LevelFits(TeamId team, uint32 level, LFGDungeonEntry const* dungeon)
 {
-    if (!CoaWorldLfgLevelRules::BotLevelFits(level, dungeon->MinLevel, dungeon->MaxLevel,
+    // The highest level as the core holds it: it raises the one of a client whose Classic dungeons end at 59.
+    LFGDungeonData const* held = sLFGMgr->GetLFGDungeon(dungeon->ID);
+    uint32 const maxLevel = held ? held->maxlevel : dungeon->MaxLevel;
+    if (!CoaWorldLfgLevelRules::BotLevelFits(level, dungeon->MinLevel, maxLevel,
                                              dungeon->TypeID == LFG_TYPE_DUNGEON,
                                              RandomPlayerbotMgr::instance().NearLfgPlayerLevels(team, dungeon->ID, level)))
         return false;
@@ -210,6 +225,21 @@ bool LfgJoinAction::JoinLFG()
         return false;
 
     uint32 roleMask = GetRoles();
+
+    // A random bot too poorly geared for its level does not take the tank or healer seat on its own
+    // (AiPlayerbot.CoaLfgRoleMinGear): it queues as a damage dealer.
+    if ((roleMask & (PLAYER_ROLE_TANK | PLAYER_ROLE_HEALER)) && RandomPlayerbotMgr::instance().IsRandomBot(bot))
+    {
+        uint32 const worn = CoaWornPieces(bot);
+        if (!CoaLfgGearRules::MayTankOrHeal(bot->GetLevel(), worn, sPlayerbotAIConfig.coaLfgRoleMinGear))
+        {
+            LOG_INFO("playerbots", "Bot {} {}:{} <{}>: wears {} of {} pieces, queues LFG as DPS instead of {}",
+                     bot->GetGUID().ToString().c_str(), bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H", bot->GetLevel(),
+                     bot->GetName().c_str(), worn, CoaLfgGearRules::COUNTED_PIECES,
+                     (roleMask & PLAYER_ROLE_TANK) ? "tank" : "healer");
+            roleMask = PLAYER_ROLE_DAMAGE;
+        }
+    }
 
     // While a queued player still lacks a tank or a healer, damage dealers mostly stay out so the
     // tanks and healers get the seats; a few still come to fill the damage slots. Not on a Wildcard

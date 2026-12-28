@@ -93,6 +93,26 @@ protected:
     bool IsActiveInEncounter() override;
 };
 
+// CoA Combat (JD5): one of Jin'do's totems, or a cursed bot's Shade, stands where this damage dealer does not see it.
+class JindoHiddenTotemTrigger : public ZulGurubEncounterTrigger
+{
+public:
+    JindoHiddenTotemTrigger(PlayerbotAI* botAI) : ZulGurubEncounterTrigger(botAI, "jindo hidden totem") {}
+
+protected:
+    bool IsActiveInEncounter() override;
+};
+
+// CoA Combat (JD6): the hits of Jin'do's curse on the bot are about to be the hardest.
+class JindoLateCurseTrigger : public ZulGurubEncounterTrigger
+{
+public:
+    JindoLateCurseTrigger(PlayerbotAI* botAI) : ZulGurubEncounterTrigger(botAI, "jindo late curse") {}
+
+protected:
+    bool IsActiveInEncounter() override;
+};
+
 // CoA Combat (EM1): the bot is Gri'lek's prey and he is close.
 class GrilekPursuitTrigger : public ZulGurubEncounterTrigger
 {

@@ -10,6 +10,7 @@
 #include "CoaAckHush.h"
 #include "CoaAltAddon.h"
 #include "CoaBotWhy.h"
+#include "Ai/Coa/Combat/PullGuard/CoaReachPathRule.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"
@@ -393,6 +394,9 @@ private:
 class PlayerbotAI : public PlayerbotAIBase
 {
 public:
+    // Set by CoaBossMoves::HoldPlace, 0 for never.
+    uint32 coaHoldPlaceSinceMs = 0;
+
     PlayerbotAI();
     PlayerbotAI(Player* bot);
     virtual ~PlayerbotAI();
@@ -414,6 +418,9 @@ public:
     }
     void QueueChatResponse(const ChatQueuedReply reply);
     void HandleBotOutgoingPacket(WorldPacket const& packet);
+    // Whether a packet sent to a player can matter to a bot (its own, or its master's): false for every opcode that
+    // HandleBotOutgoingPacket and HandleMasterOutgoingPacket would drop.
+    static bool ReadsOutgoingOpcode(uint16 opcode);
     void HearChat(WorldPacket const& packet);
     void HandleMasterIncomingPacket(WorldPacket const& packet);
     void HandleMasterOutgoingPacket(WorldPacket const& packet);
@@ -439,6 +446,8 @@ public:
     bool HasStrategy(std::string const name, BotState type);
     BotState GetState() { return currentState; };
     void ResetStrategies(bool load = false);
+    // A saved list was put back: "avoid aoe" is in it or the player removed it.
+    void ForgetOwedAvoidAoe() { coaAvoidAoeOwed = false; }
     void ReInitCurrentEngine();
     void Reset(bool full = false);
     void LeaveOrDisbandGroup();
@@ -446,6 +455,8 @@ public:
     // The target would most likely send this spell back (Kalithresh's Warlord's Rage, a reflect stance): the spell
     // itself or the spells it triggers, two levels down.
     static bool WouldBeReflected(Unit* caster, SpellInfo const* spellInfo, Unit* target);
+    // The target answers each melee special for now, and this bot is no tank (CoaCounterRule.h).
+    static bool WouldBeCountered(Player* caster, SpellInfo const* spellInfo, Unit* target);
     // AiPlayerbot.CoaGearByContent: look at the bot's gear within the next two seconds (it just queued).
     void CoaCheckGearSoon() { coaGearCheckedAt = getMSTime() - 8000; }
     // The addon's "alt cmp|bags|sell|destroy" requests, answered in order on the bot's update (CoaAltBags::Drain).
@@ -457,6 +468,14 @@ public:
     bool coaCastOrdered = false;
     // Last time the bot was seen in a battleground, an arena or their queue (RandomPlayerbotMgr::CoaUpdateGear).
     uint32 coaGearPvpSeenAt = 0;
+    // When it last left lava in a fight (CoaLava::StaysOutOf); 0: never.
+    uint32 coaLeftLavaAtMs = 0;
+    // It leads an arena team of bots that play on their own (RandomPlayerbotMgr::KeepArenaTeamsOnline).
+    bool coaArenaCaptain = false;
+    // When the random bots' timer first saw it aboard a boat or a zeppelin; 0: not aboard (CoaBusyBotRules).
+    uint32 coaAboardSince = 0;
+    // How long this bot has held for an idle pack on its way to a target (MovementAction::WaitsForPackOnWay).
+    CoaReachPathRule::Wait coaPackOnWay;
     static bool IsHeal(Player* player, bool bySpec = false);
     static bool IsDps(Player* player, bool bySpec = false);
     static bool IsRanged(Player* player, bool bySpec = false);
@@ -561,8 +580,10 @@ public:
     bool CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell = true,
                       Item* itemTarget = nullptr);
     // True when an enemy area spell centred on (x, y, z) would also hit an attackable creature that
-    // isn't fighting yet (and isn't `skip`), which would pull it. Dungeons and raids only.
-    bool AoeWouldPullIdleCreature(SpellInfo const* spellInfo, float x, float y, float z, Unit const* skip = nullptr);
+    // isn't fighting yet (and isn't `skip`), which would pull it. Dungeons and raids only. `margin`: yards added to
+    // its radius; `idle`: receives that creature.
+    bool AoeWouldPullIdleCreature(SpellInfo const* spellInfo, float x, float y, float z, Unit const* skip = nullptr,
+                                  float margin = 0.0f, Unit** idle = nullptr);
 
     Aura* GetAura(std::string const spellName, Unit* unit, bool checkIsOwner = false, bool checkDuration = false,
                   int checkStack = -1);
@@ -727,13 +748,14 @@ protected:
     bool MasterWantsThis();
     static std::set<std::string> unsecuredCommands;
     bool allowActive[MAX_ACTIVITY_TYPE];
-    time_t allowActiveCheckTimer[MAX_ACTIVITY_TYPE];
+    uint32 allowActiveCheckTimer[MAX_ACTIVITY_TYPE];
     bool inCombat = false;
     BotCheatMask cheatMask = BotCheatMask::none;
     Position jumpDestination = Position();
     uint32 nextTransportCheck = 0;
     bool spellInterruptRequested = false;
     uint32 coaAncestralCombatCheckedAt = 0;
+    bool coaAvoidAoeOwed = false;  // the defaults were set without a group nor a player: "avoid aoe" comes with a group
     uint32 coaCursedFormCheckedAt = 0;
     uint32 coaGearCheckedAt = 0;
     uint32 coaTeamTimer = 0;

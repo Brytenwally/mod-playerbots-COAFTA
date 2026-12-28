@@ -5,11 +5,17 @@
  */
 
 #include "CoaWorldBots.h"
+#include "CoaWorldBgTalk.h"
 
 #include "CoaLive.h"
+#include "CoaPlayerGuilds.h"
+#include "CoaSpecialization.h"
+#include "PlayerbotFactory.h"
+#include "RandomPlayerbotFactory.h"
 #include "WorldSession.h"
 
 #include "Config.h"
+#include "LFGMgr.h"
 #include "Map.h"
 #include "MapMgr.h"
 #include "MotionMaster.h"
@@ -19,6 +25,7 @@
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "RandomBotLevelMgr.h"
 #include "RandomPlayerbotMgr.h"
 
 #include <algorithm>
@@ -69,17 +76,59 @@ namespace CoaWorld
             return false;
         }
 
-        bool IsFreeImpl(Player* bot)
+        CoaWorldFreeRules::Doing DoingOf(Player* bot)
         {
-            if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat() || bot->IsInFlight() ||
-                bot->IsBeingTeleported())
-                return false;
-            if (bot->GetGroup() || bot->InBattleground() || bot->InArena() || bot->InBattlegroundQueue())
-                return false;
-            if (!bot->GetMap() || bot->GetMap()->Instanceable() || IsBorrowed(bot->GetGUID()))
-                return false;
+            CoaWorldFreeRules::Doing doing;
+            if (!bot || !bot->IsInWorld())
+                return doing;
+            doing.inWorld = true;
+            doing.alive = bot->IsAlive();
+            doing.combat = bot->IsInCombat();
+            doing.moving = bot->IsInFlight() || bot->IsBeingTeleported();
+            doing.grouped = bot->GetGroup() || bot->GetGroupInvite() || CoaLfgOfferedToOther(bot, nullptr);
+            doing.trade = bot->GetTrader() || bot->duel;
+            doing.pvp = bot->InBattleground() || bot->InArena() || bot->InBattlegroundQueue();
+            doing.instance = !bot->GetMap() || bot->GetMap()->Instanceable();
+            // 3.6.1: a bot waiting in the Dungeon Finder, or held by another brick (a Dungeon Clear loan, a city duel, a
+            // bench: RandomBotLevelMgr::SetHeld), is not free for an event or a simulated run.
+            // Queued, role check or proposal only: a state left behind after a dungeon never keeps a bot out for good.
+            lfg::LfgState const lfgState = sLFGMgr->GetState(bot->GetGUID());
+            doing.lfg = lfgState != lfg::LFG_STATE_NONE && lfgState < lfg::LFG_STATE_DUNGEON;
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-            return botAI && !botAI->GetMaster();
+            doing.mastered = !botAI || botAI->GetMaster();
+            doing.lent = RandomBotLevelMgr::IsHeld(bot->GetGUID());
+            return doing;
+        }
+
+        // World thread only: the bots told in the log as left to their players, once while one of them stays online.
+        std::unordered_set<ObjectGuid> g_leftToPlayers;
+
+        // AiPlayerbot.CoaRecruit.KeepRealGuildBots: a bot of the guild of a player online.
+        bool LeftToItsPlayers(Player* bot, CoaWorldFreeRules::Purpose purpose)
+        {
+            if (purpose != CoaWorldFreeRules::Purpose::Event || !bot->GetGuildId())
+                return false;
+            if (!CoaWorldFreeRules::LeftToItsPlayers(PlayerbotFactory::IsGuildKeptBot(bot),
+                                                     CoaPlayerGuilds::PlayerOnline(bot->GetGuildId()), purpose))
+            {
+                g_leftToPlayers.erase(bot->GetGUID());
+                return false;
+            }
+            if (g_leftToPlayers.insert(bot->GetGUID()).second)
+                LOG_INFO("playerbots.coa", "CoA World: {} stays out of the events, a player of its guild is online",
+                         bot->GetName());
+            return true;
+        }
+
+        bool IsFreeImpl(Player* bot, CoaWorldFreeRules::Purpose purpose)
+        {
+            if (!bot || IsBorrowed(bot->GetGUID()) || !CoaWorldFreeRules::Free(DoingOf(bot)))
+                return false;
+            if (LeftToItsPlayers(bot, purpose))
+                return false;
+            // A team mate gone for a simulated battle or an event keeps its arena team from playing. Asked when it is
+            // picked only: a bot in a team is not busy, it may still go home or leave with its run.
+            return !RandomPlayerbotFactory::KeptForArena(bot);
         }
 
         // Near: walks there through its usual travel. Far: brought to the rally point, never under the
@@ -124,6 +173,17 @@ namespace CoaWorld
             g_borrowedSet.insert(borrowed.guid);
             return true;
         }
+
+        // Brought from afar and free: back where it was, never under the eyes of a real player.
+        void SendHome(Borrowed const& b, Player* bot, PlayerbotAI* botAI)
+        {
+            if (!b.teleported || !MayLeaveWorld(bot) || botAI->HasPlayerNearby(UNSEEN_RANGE) ||
+                RealPlayerNear(b.home.GetMapId(), b.home, ARRIVAL_UNSEEN_RANGE))
+                return;
+            bot->GetMotionMaster()->Clear();
+            botAI->Reset(true);
+            bot->TeleportTo(b.home);
+        }
     }
 
     // Same auras as the core's rulesets (AscensionRulesets.cpp) and EnemyPlayerValue's check.
@@ -164,7 +224,7 @@ namespace CoaWorld
         std::vector<Candidate> candidates;
         for (auto const& [guid, bot] : RandomBots())
         {
-            if (!IsFreeImpl(bot))
+            if (!IsFreeImpl(bot, request.purpose))
                 continue;
             if (bot->GetLevel() < request.minLevel || bot->GetLevel() > request.maxLevel)
                 continue;
@@ -230,26 +290,37 @@ namespace CoaWorld
             if (status == RPG_GO_GRIND || status == RPG_WANDER_RANDOM)
                 botAI->rpgInfo.ChangeToIdle();
 
-            if (b.teleported && returnHome && bot->IsAlive() && !bot->IsInCombat() && !bot->GetGroup() &&
-                !bot->IsBeingTeleported() && !botAI->HasPlayerNearby(UNSEEN_RANGE) &&
-                !RealPlayerNear(b.home.GetMapId(), b.home, ARRIVAL_UNSEEN_RANGE))
-            {
-                bot->GetMotionMaster()->Clear();
-                botAI->Reset(true);
-                bot->TeleportTo(b.home);
-            }
+            if (returnHome)
+                SendHome(b, bot, botAI);
         }
         g_borrowed.erase(itr);
     }
 
-    bool IsFreeBot(Player* bot)
+    bool IsFreeBot(Player* bot, CoaWorldFreeRules::Purpose purpose)
     {
-        return IsFreeImpl(bot);
+        return IsFreeImpl(bot, purpose);
+    }
+
+    bool IsLeftToItsPlayers(Player* bot)
+    {
+        return bot && LeftToItsPlayers(bot, CoaWorldFreeRules::Purpose::Event);
+    }
+
+    bool MayLeaveWorld(Player* bot)
+    {
+        return CoaWorldFreeRules::Free(DoingOf(bot));
+    }
+
+    CoaWorldFreeRules::Member RunMember(Player* bot, bool atDoor)
+    {
+        CoaWorldFreeRules::Doing const doing = DoingOf(bot);
+        // The players near it are looked for only when it is free: it is in the world then, with its AI.
+        return { doing, atDoor, !CoaWorldFreeRules::Free(doing) || GET_PLAYERBOT_AI(bot)->HasPlayerNearby(UNSEEN_RANGE) };
     }
 
     bool SendBot(uint32 owner, Player* bot, BorrowRequest const& request)
     {
-        if (!IsFreeImpl(bot))
+        if (!IsFreeImpl(bot, request.purpose))
             return false;
         float dist = bot->GetMapId() == request.mapId ? bot->GetExactDist(&request.goal) : 1e9f;
         return SendOne(owner, bot, request, dist, RealPlayerNear(request.mapId, request.rally, ARRIVAL_UNSEEN_RANGE));
@@ -264,13 +335,10 @@ namespace CoaWorld
         if (b == itr->second.end())
             return false;
         Player* bot = ObjectAccessor::FindPlayer(guid);
-        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat() || bot->IsInFlight() ||
-            bot->IsBeingTeleported())
-            return false;
-        if (bot->GetGroup() || bot->InBattleground() || bot->InArena() || !bot->GetMap() || bot->GetMap()->Instanceable())
+        if (!MayLeaveWorld(bot))
             return false;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        if (!botAI || botAI->GetMaster() || botAI->HasPlayerNearby(UNSEEN_RANGE))
+        if (botAI->HasPlayerNearby(UNSEEN_RANGE))
             return false;
 
         float const facing = std::atan2(goal.GetPositionY() - at.GetPositionY(), goal.GetPositionX() - at.GetPositionX());
@@ -293,6 +361,34 @@ namespace CoaWorld
         g_borrowedSet.erase(guid);
         if (itr->second.empty())
             g_borrowed.erase(itr);
+    }
+
+    std::vector<ObjectGuid> ForgetTaken(uint32 owner)
+    {
+        std::vector<ObjectGuid> taken;
+        auto const itr = g_borrowed.find(owner);
+        if (itr == g_borrowed.end())
+            return taken;
+        std::vector<Borrowed> const borrowed = itr->second;  // a copy: ForgetBot takes them out one by one
+        for (Borrowed const& b : borrowed)
+        {
+            ObjectGuid const guid = b.guid;
+            Player* bot = ObjectAccessor::FindPlayer(guid);
+            // A player of its guild came online before it left: it stays too.
+            if (!CoaWorldFreeRules::Taken(DoingOf(bot)) && !IsLeftToItsPlayers(bot))
+                continue;
+            // It no longer heads for the event; one that follows a player is that player's to lead.
+            PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+            if (botAI && !botAI->GetMaster())
+                if (NewRpgStatus const status = botAI->rpgInfo.GetStatus(); status == RPG_GO_GRIND || status == RPG_WANDER_RANDOM)
+                    botAI->rpgInfo.ChangeToIdle();
+            ForgetBot(owner, guid);
+            // Left to its players, not taken: it does not stay at the door it was brought to.
+            if (botAI)
+                SendHome(b, bot, botAI);
+            taken.push_back(guid);
+        }
+        return taken;
     }
 
     std::vector<ObjectGuid> BorrowedBots(uint32 owner)
@@ -342,6 +438,14 @@ namespace CoaWorld
         return bot && CoaLive::SayLine(bot, situation, slots);
     }
 
+    bool BankHas(char const* situation) { return CoaLive::HasLines(situation); }
+
+    Slots BgSlots(uint32 mapId)
+    {
+        using CoaWorldBgTalk::Lang;
+        return CoaWorldBgTalk::SlotsOf(mapId, BotsFrench() ? Lang::Fr : BotsGerman() ? Lang::De : Lang::En);
+    }
+
     void BorrowedSay(uint32 owner, size_t from, char const* situation, Slots const& slots, uint32 most)
     {
         auto itr = g_borrowed.find(owner);
@@ -375,6 +479,8 @@ namespace CoaWorld
         uint32 const locale = forced >= 0 && forced < TOTAL_LOCALES ? uint32(forced) : uint32(LOCALE_enUS);  // -1: English
         return locale == LOCALE_frFR;
     }
+
+    bool BotsGerman() { return sPlayerbotAIConfig.botTextLocale == LOCALE_deDE; }
 
     // System lines to a real player: in that player's own language (not the bots').
     std::string EventName(Player* reader, std::string const& key)

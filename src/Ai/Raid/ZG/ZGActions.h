@@ -9,6 +9,7 @@
 
 #include "Action.h"
 #include "MovementActions.h"
+#include "RaidBossScripts.h"
 
 class BloodlordMandokirStopCausingThreatAction : public Action
 {
@@ -51,11 +52,30 @@ public:
     VenoxisAvoidVenomSpitAction(PlayerbotAI* botAI);
 };
 
+// The Heart of Hakkar (it only exists during Blood Siphon), the Sons of Hakkar, then him. CoA Combat (HK4): a lone Son
+// waits for the siphon, then comes before the Heart.
+class HakkarMarkAction : public RaidKillOrderMarkAction
+{
+public:
+    HakkarMarkAction(PlayerbotAI* botAI) : RaidKillOrderMarkAction(botAI, "hakkar mark", "hakkar", {}) {}
+
+protected:
+    std::vector<uint32> GetAddEntries() override;
+};
+
 // CoA Combat (HK2): walk into the closest poison pool during Blood Siphon.
 class HakkarMoveToSiphonPoolAction : public MovementAction
 {
 public:
     HakkarMoveToSiphonPoolAction(PlayerbotAI* botAI) : MovementAction(botAI, "hakkar move to siphon pool") {}
+    bool Execute(Event event) override;
+};
+
+// CoA Combat (JD5): a damage dealer walks to a totem or a Shade of Jin'do's it does not see, until it does.
+class JindoWalkToTotemAction : public MovementAction
+{
+public:
+    JindoWalkToTotemAction(PlayerbotAI* botAI) : MovementAction(botAI, "jindo walk to totem") {}
     bool Execute(Event event) override;
 };
 

@@ -161,7 +161,22 @@ int main()
         // Never under another seller's lowest price per item; the market price when nobody else sells.
         assert(FloorUnitPrice(400, 0) == 400);
         assert(FloorUnitPrice(400, 350) == 400);
-        assert(FloorUnitPrice(400, 900) == 900);
+        assert(FloorUnitPrice(400, 700) == 700);
+        // Nor after a seller asking any price: twice the market price at most.
+        assert(FloorUnitPrice(400, 900) == 800 && FloorUnitPrice(400, 5000000) == 800);
+        // No price of the house under what a vendor pays, bid included, whatever the market price, the variation or the
+        // other sellers (Greater Mana Potion: fixed price 283, -15 % to +25 %, 300 at a vendor).
+        for (std::uint64_t vendor : {0, 1, 300, 5000})
+            for (std::uint64_t market = 1; market <= 6000; market += 7)
+                for (std::uint64_t other : {std::uint64_t(0), std::uint64_t(250), market * 3})
+                {
+                    AskedPrice const asked = HouseAskAboveVendor(market * 3 / 4, FloorUnitPrice(market, other), vendor);
+                    assert(asked.buyout >= vendor && asked.bid >= std::min(vendor, asked.buyout) && asked.bid <= asked.buyout);
+                }
+        AskedPrice const potion = HouseAskAboveVendor(180, 240, 300);
+        assert(potion.bid == 300 && potion.buyout == 300);
+        AskedPrice const usual = HouseAskAboveVendor(700, 1000, 300);
+        assert(usual.bid == 700 && usual.buyout == 1000);
         // The faction houses only.
         assert(FloorServesHouse(2) && FloorServesHouse(6) && !FloorServesHouse(7) && !FloorServesHouse(1));
         // The list: Silver Bar and Linen Cloth in it, no duplicate, about ninety materials.
@@ -170,6 +185,12 @@ int main()
             std::set<std::uint32_t> const unique(floor.begin(), floor.end());
             assert(unique.size() == floor.size() && floor.size() >= 80 && floor.size() <= 100);
             assert(unique.count(2842) && unique.count(2589));
+            // The potions and bandages: no duplicate, none in the materials' list (the house buyer buys from that one).
+            auto const& consumables = FloorConsumables();
+            std::set<std::uint32_t> const both(consumables.begin(), consumables.end());
+            assert(both.size() == consumables.size() && both.size() == 22);
+            for (std::uint32_t id : consumables)
+                assert(!unique.count(id));
         }
     }
     // Bots' auctions per item and house: an upgrade kit at most 3 ("2-3 OK, not 50"), anything else at most 10.
@@ -193,5 +214,15 @@ int main()
     assert(!PaceAllows(1000, 1000, 1800) && !PaceAllows(1000, 2799, 1800) && PaceAllows(1000, 2800, 1800));
     assert(!PaceAllows(5000, 5299, 300) && PaceAllows(5000, 5300, 300));
     assert(PaceAllows(5000, 5000, 0));                   // no gap
+    // ".reload config": the item pools are built again only when one of their settings changed.
+    std::string const built = HouseItemSettings({{"Max", "60"}, {"Off", "12,13"}});
+    assert(HouseItemsToBuild(false, "", built));                                                  // never built
+    assert(!HouseItemsToBuild(true, built, HouseItemSettings({{"Max", "60"}, {"Off", "12,13"}})));  // same settings
+    assert(!HouseItemsToBuild(true, built, HouseItemSettings({{"Off", "12,13"}, {"Max", "60"}})));  // another order
+    assert(HouseItemsToBuild(true, built, HouseItemSettings({{"Max", "61"}, {"Off", "12,13"}})));   // a filter changed
+    assert(HouseItemsToBuild(true, built, HouseItemSettings({{"Max", "60"}})));                     // a key removed
+    assert(HouseItemsToBuild(true, built, HouseItemSettings({{"Max", "60"}, {"Off", "12,13"}, {"On", ""}})));
+    // A value holding what looks like another key is not that key.
+    assert(HouseItemSettings({{"A", "1\nB=1:2"}}) != HouseItemSettings({{"A", "1"}, {"B", "2"}}));
     return 0;
 }

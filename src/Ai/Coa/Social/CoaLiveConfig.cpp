@@ -138,8 +138,11 @@ void PlayerbotAIConfig::LoadCoaLiveConfig()
     coaLiveCityPostChancePct = std::min<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.City.PostChancePct", 25), 100);
     coaLiveCityPostMinMinutes = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.City.PostMinMinutes", 20);
     coaLiveCityPostMaxMinutes = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.City.PostMaxMinutes", 60);
+    coaLongAbsentFirst = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLongAbsentFirst.Enable", true, false);
+    coaStatWeights = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaStatWeights.Enable", true, false);
     coaMute = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMute.Enable", true);
     coaLfgRolePriority = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLfgRolePriority", true, false);
+    coaLfgRoleMinGear = std::min<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLfgRoleMinGear", 3, false), 10);
     coaLiveStrandedMinutes = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.StrandedMinutes", 10, false);
     coaLiveLootNeedRecipe = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.LootNeedRecipe", true, false);
     coaLiveInviteFinderLevel = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.InviteFinderLevel", true, false);
@@ -152,6 +155,7 @@ void PlayerbotAIConfig::LoadCoaLiveConfig()
         sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.NecromancerMinionsNeedPlayer", true, false);
     coaLiveDungeonSellGrey = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.DungeonSellGrey", true, false);
     coaLiveHealerDrinksWithGroup = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.HealerDrinksWithGroup", true, false);
+    coaLiveRetreatPullGuard = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.RetreatPullGuard", true, false);
     coaMindGroup = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.Group", true, false);
     coaMindGuild = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.Guild", true, false);
     coaMindIncludeAlts = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.IncludeAlts", true, false);

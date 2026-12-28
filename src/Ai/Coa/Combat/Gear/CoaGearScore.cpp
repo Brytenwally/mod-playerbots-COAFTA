@@ -10,6 +10,9 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "Bag.h"
+#include "CoaFishingGear.h"
+#include "CoaFishingHandRules.h"
 #include "CoaSetBonusRule.h"
 #include "DBCStores.h"
 #include "Item.h"
@@ -141,11 +144,26 @@ float CoaGearScore::ItemScore(Player* bot, uint32_t itemId, int32_t randomProper
     return score + SetBonusMarginal(bot, proto, equipSlot);
 }
 
+namespace
+{
+// While a fishing pole is held, nothing for the hands is an upgrade: the pole is no weapon to beat, and the empty off
+// hand it leaves is no slot to fill (a dual wielder saw every one-hand weapon as a gain, bought from afar too).
+// CoaFishingGear gives the weapons back when the fishing ends.
+bool HandsHeldByPole(Player* bot, ItemTemplate const* proto)
+{
+    return CoaFishingHand::SkipWhilePoleHeld(
+        CoaFishingGear::IsFishingPole(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND)),
+        proto->InventoryType);
+}
+}
+
 float CoaGearScore::UpgradeGain(Player* bot, uint32_t itemId, int32_t randomPropertyId)
 {
     ItemTemplate const* proto = bot ? sObjectMgr->GetItemTemplate(itemId) : nullptr;
     PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
     if (!proto || !botAI || !IsGear(proto) || bot->BotCanUseItem(proto) != EQUIP_ERR_OK)
+        return 0.0f;
+    if (HandsHeldByPole(bot, proto))
         return 0.0f;
 
     uint8 const first = botAI->FindEquipSlot(proto, NULL_SLOT, true);
@@ -164,9 +182,8 @@ float CoaGearScore::UpgradeGain(Player* bot, uint32_t itemId, int32_t randomProp
         if (worn && worn->GetEntry() == itemId)
             return 0.0f;  // already worn
         float const candidate = ItemScore(bot, itemId, randomPropertyId, slot);
-        float const current = worn ? ItemScore(bot, worn->GetEntry(), worn->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID),
-                                               slot)
-                                   : 0.0f;
+        float const current =
+            worn ? ItemScore(bot, worn->GetEntry(), worn->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID), slot) : 0.0f;
         best = std::max(best, candidate - current);
     }
     return best;
@@ -178,6 +195,8 @@ float CoaGearScore::UpgradePct(Player* bot, uint32_t itemId, int32_t randomPrope
     ItemTemplate const* proto = bot ? sObjectMgr->GetItemTemplate(itemId) : nullptr;
     PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
     if (!proto || !botAI || !IsGear(proto) || bot->BotCanUseItem(proto) != EQUIP_ERR_OK)
+        return 0.0f;
+    if (HandsHeldByPole(bot, proto))
         return 0.0f;
 
     uint8 const first = botAI->FindEquipSlot(proto, NULL_SLOT, true);

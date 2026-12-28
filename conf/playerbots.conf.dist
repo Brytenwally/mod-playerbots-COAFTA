@@ -124,6 +124,13 @@ AiPlayerbot.RandomBotAccountPrefix = "rndbot"
 # Set it back to 0 right after that one start, otherwise every start wipes all random bots again.
 # The purge also cleans the Conquest of Azeroth character tables (Mystic Enchants, challenges, Manastorm,
 # Mythic+, personal bank...) so new bots never inherit data from deleted bots that had the same guid.
+# A guild with a player's character in it stays, with its ranks and its bank, without its bots: at the next start one
+# of the characters left leads it, if a bot did.
+# Its logs may still name bots that are gone.
+# What goes with the bots: every character on an account whose name starts with RandomBotAccountPrefix, one you played
+# yourself included; and, at the next start, an arena team whose captain was a bot, even with players in it.
+# With CharacterDatabase.WorkerThreads above 1 (worldserver.conf) the deletions may run out of order: some rows of the
+# deleted guilds may then remain. The next start clears most of them, the next purge the lines of their logs.
 AiPlayerbot.DeleteRandomBotAccounts = 0
 
 # Disable randombots when no real players are logged in
@@ -200,6 +207,7 @@ AiPlayerbot.RandomBotGuildSizeMax = 15
 # Delete all randombot (and any addclass bot) guilds on startup. While enabled,
 # no new randombot guilds are created or joined. Set back to 0 and restart the
 # server to resume normal random bot guild assignment.
+# A guild with at least one player's character is never deleted, even led by a bot.
 AiPlayerbot.DeleteRandomBotGuilds = 0
 
 # Randombots will invite players to groups/raids/guilds
@@ -220,6 +228,8 @@ AiPlayerbot.SelfBotLevel = 1
 #      follow the client locale of connected players (default)
 #  0 = enUS, 1 = koKR, 2 = frFR, 3 = deDE, 4 = zhCN, 5 = zhTW, 6 = esES, 7 = esMX, 8 = ruRU
 # Forcing is needed when players run an enUS client but want bots in another language.
+# IA MIND+ speaks English, French, Spanish (6, 7) and German (3) by default from this value; with 3 or 6/7 the CoA
+# phrase bank has no lines in that language: short coded lines stand in when the model fails.
 AiPlayerbot.BotTextLocale = -1
 
 # Non-GM player can only use init=auto to initialize bots based on their own level and gearscore
@@ -1743,6 +1753,15 @@ AiPlayerbot.CoaClassesOnly = 1
 # Default: 1 (enabled)
 AiPlayerbot.CoaWcrMysticEnchants = 1
 
+# Warcraft Reborn realms only: classes whose tank tree the bots never play, class ids separated by commas. Their
+# random bots are not given that tree (one already on it moves to a damage tree, a Blood Death Knight to Frost, and
+# takes its build at its next login), the group, dungeon and LFG roles never ask them to tank, and a player's own
+# character of that tree plays it as melee damage, its talents kept. The Death Knight tanks without Frost Presence
+# before level 57 and held a dungeon's threat badly. Read at start and by the builds' reload command.
+# Empty: every tank tree played, as before.
+# Default: "6" (Death Knight)
+AiPlayerbot.CoaWcrNoTankClasses = "6"
+
 # Gathering bots (herbalism, mining, skinning) only gather what still raises their skill: green, yellow or orange
 # for their client, never grey (100 points or more below their skill). One bot can gather everything again with the
 # chat command "nc +gather all" ("nc -gather all" to go back).
@@ -1820,6 +1839,13 @@ AiPlayerbot.CoaHealerManaReserve = 35
 # Default: 15
 AiPlayerbot.CoaCasterManaReserve = 15
 
+# In a group with at least one other living member, a healer's attack that costs this share of its
+# maximum mana or more waits until the healer is above AiPlayerbot.HighMana again, whatever the
+# reserve above. A Moon Priest fired Huntress Shot (20% a shot) about ten full mana bars a run and the
+# group waited for it to drink. Alone, the healer keeps attacking as before. 0 disables.
+# Default: 15
+AiPlayerbot.CoaHealerHeavyAttackPct = 15
+
 # How a group of a player and bots fares in each fight, written to CoaBots.log when the fight
 # ends: time each member spent under 50% and under 25% health, deaths, who received the healing
 # and how much was overheal, the healers' mana from the pull to the end, and how long something
@@ -1831,19 +1857,19 @@ AiPlayerbot.CoaCasterManaReserve = 15
 AiPlayerbot.CoaGroupTelemetry = 0
 
 # Raids too, with AiPlayerbot.CoaGroupTelemetry = 1: one block per raid fight, one line per member.
-# The data a raid report needs to tell whether bots are too strong or too weak (ladiabale, 20/10).
+# The data a raid report needs to tell whether bots are too strong or too weak (player report, 20/10).
 # Default: 0 (5-player groups only)
 AiPlayerbot.CoaGroupTelemetryRaids = 0
 
 # One line in the log each time a bot changes its target or switches between its combat and out-of-combat engines,
 # with the reason when it is known (target dead, out of sight, no attackers left). Made to follow bots that lose
-# their enemy behind an arena pillar (ladiabale, 22/10). 0: off. 1: in arenas and battlegrounds. 2: every grouped bot.
+# their enemy behind an arena pillar (report, 22/10). 0: off. 1: in arenas and battlegrounds. 2: every grouped bot.
 # Default: 0 (off)
 AiPlayerbot.CoaLogTargets = 0
 
 # In a dungeon or raid a dead bot waits for a resurrection once the fight is over: as long as a living healer of its
 # group is on the map, and for at most this many seconds. 0 releases at once when the fight ends; a large value keeps
-# bots down for players who raise them with GM commands (ladiabale, 20/10).
+# bots down for players who raise them with GM commands (player report, 20/10).
 # Default: 120
 AiPlayerbot.CoaReleaseDelay = 120
 
@@ -2026,6 +2052,31 @@ AiPlayerbot.CoaKeepTargetOutOfSight = 1
 # Default: 1 (enabled)
 AiPlayerbot.CoaBodyPullGuard = 1
 
+# In a five-man dungeon, a healer or damage dealer on its way to an enemy already in the fight waits when that
+# way comes within the aggro distance and the sight of an idle pack, until the enemy comes closer, the pack is
+# pulled or 5 seconds have passed. CoaBodyPullGuard looks only at where a move ends. Tanks are not affected, nor is
+# a group whose tank is a player.
+# Default: 0 (disabled)
+AiPlayerbot.CoaReachPathGuard.Enable = 0
+
+# A bot standing in lava, or in slime that burns, leaves it: by the nearest bank in a fight, by the one on its leader's
+# side out of it. A bot on its way across, or behind a player who crosses, goes on. No formation places a bot in lava
+# while its leader is out of it.
+# Default: 1 (enabled)
+AiPlayerbot.CoaAvoidLava.Enable = 1
+
+# The timer that moves random bots to another area leaves alone a bot on a quest, on its way somewhere, or aboard a
+# boat or a zeppelin, for 45 minutes at most in the same activity. 0: it moves them in the middle of it.
+# Default: 1 (enabled)
+AiPlayerbot.CoaBusyBotsKeepPlace.Enable = 1
+
+# The upkeep of the random bots (repair, clean-up, the timer that moves them) goes on at each pass where the last one
+# stopped, so every bot has its turn. 0: each pass begins at the head of the list, and past some 400 bots online those
+# at its end are almost never reached. The number of bots a pass stays RandomBotsPerInterval: at 3000 bots a round of
+# them all takes some 20 minutes.
+# Default: 1 (enabled)
+AiPlayerbot.CoaUpkeepInTurn.Enable = 1
+
 # In a dungeon or raid fight, a bot no longer runs after an enemy farther than healing range
 # from the main tank (from its healer, for a tank): casters and melee stopped dying alone at an
 # add spawn point. A tank may still fetch an enemy nobody holds yet (the pull).
@@ -2106,7 +2157,9 @@ AiPlayerbot.OpenChestsWithoutOrder = 1
 
 # In a dungeon or a raid, a bot no longer casts an area spell (its own AoE, a ground spell, a tank's
 # Thunder Clap) that would also hit an attackable creature not yet in combat: the next pack, or the
-# spectators of an arena, are no longer pulled by the group's AoE. Outside instances nothing changes.
+# spectators of an arena, are no longer pulled by the group's AoE. An area dispel that also strikes
+# enemies (Continuum Restoration, Resonance Rune) is held back the same way, even when the creature
+# stands behind a wall or under the floor. Outside instances nothing changes.
 # Default: 1 (enabled)
 AiPlayerbot.CoaAoeNoIdlePull = 1
 
@@ -2674,6 +2727,41 @@ AiPlayerbot.CoaHealsExcluded = "Nanobot Reconstruction"
 AiPlayerbot.CoaRecruitSameFaction = 1
 
 #
+#    AiPlayerbot.CoaRecruit.KeepRealGuildBots
+#        Description: A random bot in a guild with at least one player's character (leader or not,
+#                     online or not) grows by playing, with the player. Alone or grouped, it keeps its
+#                     level, its gear, its enchantments and its bags: the regular upkeep, a login, a
+#                     level up, a change of specialization, the change of gear for battlegrounds or
+#                     for the player's item level (AiPlayerbot.CoaGearMatchGroup), the level brackets
+#                     and the guild activities of CoA World no longer strip or rebuild it, whatever
+#                     AiPlayerbot.RefreshClearsInventory says. It still wears what it loots, buys or
+#                     is given.
+#                     It is recruited (lfg bot, .playerbots coa tank|heal|dps and raid, the SquidBots
+#                     buttons) only when it is within 2 levels of the player (or
+#                     AiPlayerbot.CoaLfgLevelRange when wider, for lfg bot) and already plays the
+#                     role: another bot is picked instead. One invited by hand that would have to
+#                     change level for the Dungeon Finder (AiPlayerbot.CoaLive.InviteFinderLevel)
+#                     declines and says why.
+#                     The orders autogear, autogear bis and init=... still give it new gear.
+#                     An addclass bot no longer takes the level of the player who calls it (init=auto
+#                     does); maintenance leaves its bags and enchantments; levelup and random only do
+#                     the upkeep. It keeps its name, surname included, when AiPlayerbot.CoaBotSurname
+#                     changes.
+#                     While a player of the guild is online, the simulated dungeons, raids and
+#                     battlegrounds, the ships and zeppelins, the duels before the capitals and the
+#                     events of CoA World do not take it, except the evening raid; with all of them
+#                     offline it goes on with those. One already gone, aboard, in a duel or at an event
+#                     when a player logs in finishes it first; one brought to the door of a simulated
+#                     dungeon that has not left yet stays free at that door.
+#                     Nor is it logged out meanwhile to make room for other bots
+#                     (AiPlayerbot.CoaWorld.Density, the arena teams); the number of bots set stays.
+#                     It still moves around the world like any other bot.
+#        Default:     1 - on
+#                     0 - off: such a bot is rebuilt like any other
+
+AiPlayerbot.CoaRecruit.KeepRealGuildBots = 1
+
+#
 #    AiPlayerbot.CoaLfgBots
 #        Description: Bots answer players looking for a group in chat. A player who says
 #                     "lfg bot heal", "lfg bot tank", "lfg bot dps", "lfg bot heal tank dps" or just
@@ -2999,12 +3087,19 @@ AiPlayerbot.CoaWorld.ResourceRush.BotsReturnHome = 1
 AiPlayerbot.CoaWorld.DungeonSim.Enable = 1
 
 #    AiPlayerbot.CoaWorld.DungeonSim.GroupsPerFaction
-#        Description: Simulated runs going on at once for each side (at most 10). 0 = proportional: one run a side
+#        Description: Simulated runs going on at once for each side (at most 40, 200 bots). 0 = proportional: one run a side
 #                     for every 250 bots online, at least 1 (500 bots = 2, 1 000 = 4, 2 000 = 8, about 4 % of the
-#                     bots in a simulated dungeon). 1 to 10 = that many, whatever the bots online.
+#                     bots in a simulated dungeon). 1 to 40 = that many, whatever the bots online.
 #        Default:     0 - proportional (3.2.3; was 2)
 
 AiPlayerbot.CoaWorld.DungeonSim.GroupsPerFaction = 0
+
+#    AiPlayerbot.CoaWorld.DungeonSim.MaxLevel
+#        Description: no simulated dungeon whose levels go above this one (42: up to the Scarlet Monastery's, by
+#                     the dungeons' own level bands). 0: all of them, up to level 60.
+#        Default:     0
+
+AiPlayerbot.CoaWorld.DungeonSim.MaxLevel = 0
 
 #    AiPlayerbot.CoaWorld.DungeonSim.FactionIntervalSeconds
 #        Description: Seconds between two new runs of the same side.
@@ -3048,14 +3143,41 @@ AiPlayerbot.CoaWorld.DungeonSim.Announce = 1
 
 #    AiPlayerbot.CoaWorld.DungeonSim.HeroicMinItemLevel
 #    AiPlayerbot.CoaWorld.DungeonSim.MythicMinItemLevel
-#        Description: a group of five level 60 bots whose worst geared member wears this mean item level
-#                     (15 pieces, an empty slot counts 0) goes heroic, then mythic: the bosses' heroic or
-#                     mythic loot of the world DB (epics of item level 61 and 64), a run 25 % or 50 % longer.
-#                     0 - never.
-#        Default:     52, 61
+#        Description: a group of five level 60 bots whose worst geared member wears HeroicMinItemLevel as
+#                     mean item level (15 pieces, an empty slot counts 0) goes heroic; and mythic when the
+#                     group's mean reaches MythicMinItemLevel: the bosses' heroic or mythic loot of the world
+#                     DB (epics of item level 61 and 64), a run 25 % or 50 % longer. The level 60 of a run
+#                     are picked by gear, the best geared together. 0 - never (HeroicMinItemLevel 0:
+#                     neither heroic nor mythic).
+#        Default:     52, 58
 
 AiPlayerbot.CoaWorld.DungeonSim.HeroicMinItemLevel = 52
-AiPlayerbot.CoaWorld.DungeonSim.MythicMinItemLevel = 61
+AiPlayerbot.CoaWorld.DungeonSim.MythicMinItemLevel = 58
+
+#    AiPlayerbot.CoaWorld.DungeonSim.Level60RunsPerDay
+#        Description: runs a day for each level 60 bot: beyond GroupsPerFaction, more level 60 runs a side
+#                     (at most 20 level 60 runs at once, those of GroupsPerFaction included, 40 with
+#                     Level60AwayPercent above 25; a start every 2 minutes) until the online level 60 get this many a day; and a level 60 does no more
+#                     than this many a day. 0 - only GroupsPerFaction.
+#        Default:     3 (at most 12)
+
+AiPlayerbot.CoaWorld.DungeonSim.Level60RunsPerDay = 3
+
+#    AiPlayerbot.CoaWorld.DungeonSim.Level60AwayPercent
+#        Description: at most this share of a side's level 60 bots online away in a simulated dungeon at
+#                     once (Level60RunsPerDay's extra runs): the world keeps its level 60. The level 60 with
+#                     the fewest runs of the day go first. Kept across a restart: the runs of the day.
+#        Default:     12 (0 to 50)
+
+AiPlayerbot.CoaWorld.DungeonSim.Level60AwayPercent = 12
+
+#    AiPlayerbot.CoaWorld.DungeonSim.MaxBossesPerRun
+#        Description: a simulated run of a big dungeon kills 4 to this many of its bosses (a small one: all),
+#                     each with its own loot table (about one green or better piece per boss at level 60).
+#                     0 - all of them, a full clear as a player group does (4 to 30).
+#        Default:     12
+
+AiPlayerbot.CoaWorld.DungeonSim.MaxBossesPerRun = 12
 
 #    AiPlayerbot.CoaWorld.DungeonSim.Reputation
 #        Description: the bots of a simulated run get the reputation its bosses give on kill
@@ -3430,6 +3552,114 @@ AiPlayerbot.CoaWorld.Population.TopKeepPct = 10
 AiPlayerbot.CoaWorld.Population.SwapPerMinute = 5
 AiPlayerbot.CoaWorld.Population.CheckMinutes = 5
 
+#    AiPlayerbot.CoaWorld.Population.Rerolls
+#        Description: The one switch of the rerolls and of their recycling. Self-found realms only
+#                     (AiPlayerbot.CoaSelfFound = 1, up to level 59 or to 60); no effect on any other realm, where
+#                     the server gives bots their levels. New low level bots, for a realm whose
+#                     bots are nearly all level 60. An ordinary level 60 bot starts a new level 1 character on its
+#                     own account, as a player would, goes offline while the new one plays, and comes back in
+#                     turn. Turns the Population balance above on, whatever Population.Enable says, with levels
+#                     1-19 counted as one band and the ordinary level 60 bots the first to go offline. The number
+#                     of bots online (MaxRandomBots) stays, no level nor gear is touched. When the accounts are
+#                     full, one of these new characters grown to 60 IS DELETED to start another (RecycleRerolls
+#                     below; 0 there deletes nothing). On a realm already running nothing can be deleted at first:
+#                     only characters started after this was turned on count, once they reach 60.
+#                     Also never sent offline: a bot in an arena team, in an evening raid of the last 7 days,
+#                     exalted with a faction, among the Top60KeepPct best geared, or friend of an offline player.
+#                     Each new character stays in the database: up to 0.3 GB for 1000 of them once grown up.
+#                     How long it holds (estimates, 1000 bots online): MaxRerolls is reached after about a month.
+#                     Then, with the recycling, levels 1-19 stay near 10% with RandomBotXPRate = 3, but fall to
+#                     about 5% with RandomBotXPRate = 1, as too few new characters reach 60 to be replaced. With
+#                     RecycleRerolls = 0 no new character is made any more, the log says so once, and levels 1-19
+#                     empty again as the last ones level up.
+#                     The bots by ten levels are written once an hour in the table coa_world_population.
+#                     -1, 0 or 1 only: any other value is taken as 0, with an error in the log.
+#        Default:     -1 - off, on every realm: nobody chose yet. For Squid World without the launcher, set 1 by hand
+#                      0 - off: no character made nor deleted, nothing written, Population.Enable works as before
+#                      1 - on (on a self-found realm)
+
+AiPlayerbot.CoaWorld.Population.Rerolls = -1
+
+#    AiPlayerbot.CoaWorld.Population.RerollXpRateBelow20
+#        Description: With Rerolls on: the experience rate, under level 20, of the characters the bots started, in
+#                     place of AiPlayerbot.RandomBotXPRate: 1 is the server's own pace. They stay longer in the
+#                     low levels and fewer are needed. No other bot and no player is touched; none while grouped
+#                     with a player (as RandomBotXPRate). 0: RandomBotXPRate for them too.
+#        Default:     1
+
+AiPlayerbot.CoaWorld.Population.RerollXpRateBelow20 = 1
+
+#    AiPlayerbot.CoaWorld.Population.LowLevelPct
+#    AiPlayerbot.CoaWorld.Population.Top60KeepPct
+#    AiPlayerbot.CoaWorld.Population.RerollsPerDayPct
+#    AiPlayerbot.CoaWorld.Population.RerollsPerAccount
+#    AiPlayerbot.CoaWorld.Population.MaxRerolls
+#        Description: With Rerolls on: percent of MaxRandomBots kept online at levels 1-19 (0 to 30); percent of
+#                     the best geared level 60 bots online never sent offline (0 to 100); new characters a day at
+#                     most, in percent of MaxRandomBots (1 to 1000), only while 1-19 has too few and one a pass
+#                     (CheckMinutes) at most; new characters at most on each bot account (0: as many as
+#                     CharactersPerAccount of worldserver.conf leaves); new characters existing at once (-1: as many
+#                     as MaxRandomBots). MaxRerolls = 0 IS NOT OFF, IT IS NO LIMIT: the database then grows until
+#                     every place of the bot accounts is taken. To turn the feature off, Rerolls = 0. At the limit
+#                     no more are made and the log says so once, unless RecycleRerolls is on. A bot among the best
+#                     geared stays protected for 24 hours after it no longer is.
+#                     Room to plan (estimates): about 0.3 GB of database for 1000 new characters, so 0.3 GB for 1000
+#                     bots and 1 GB for 3000 with MaxRerolls = -1, then stable with RecycleRerolls. With 0: every
+#                     free place of the bot accounts, about 2900 characters and 0.9 GB for 100 accounts.
+#        Default:     10, 30, 10, 0, -1
+
+AiPlayerbot.CoaWorld.Population.LowLevelPct = 10
+AiPlayerbot.CoaWorld.Population.Top60KeepPct = 30
+AiPlayerbot.CoaWorld.Population.RerollsPerDayPct = 10
+AiPlayerbot.CoaWorld.Population.RerollsPerAccount = 0
+AiPlayerbot.CoaWorld.Population.MaxRerolls = -1
+
+#    AiPlayerbot.CoaWorld.Population.RecycleRerolls
+#    AiPlayerbot.CoaWorld.Population.RecyclePerDayPct
+#        Description: THIS DELETES BOT CHARACTERS (never a player's). With Rerolls on: when the bot accounts are
+#                     full, or MaxRerolls is reached, a character a bot started and brought to level 60 is deleted
+#                     to start another one, as a player deletes a reroll and keeps the main. The flow of new low
+#                     level bots then has no end and the database stops growing.
+#                     Only characters made by Rerolls: never one that was there before. NEVER ONE OF A GUILD WITH A
+#                     REAL PLAYER IN IT, even offline or with another character. Never one linked to a player, now or
+#                     before: guild, friend list, group, duel, a whisper of the player, guild charter, mail, trade, memory, or a time the
+#                     realm ran with Rerolls = 0 and a player on it. This is looked up in the database again right
+#                     before each deletion, and any doubt keeps the bot. Nor one online, lent, on an account someone
+#                     logged into by hand (its characters count as a player's, as those of the addclass accounts), in an arena team, in an evening raid of the last 7 days, leading a guild,
+#                     with an epic bound when equipped at the auction house or an auction a player bids on or sells,
+#                     exalted, among the best geared (Top60KeepPct, 30 at least, and for 24 hours after), or
+#                     that played less than 24 hours at 60 or went offline less than 3 hours ago. The worst geared goes
+#                     first, then the least played. Each deletion is followed at once by a new character on the same
+#                     account, under a name not used in the last 180 days. What the deleted one had at the auction house is taken off,
+#                     a bot's bid on it is paid back. With a player online, one every 15 minutes at most.
+#                     With self-found up to 59, rerolls get their gear at 60 and are more often among the best geared:
+#                     fewer of them may go, and the flow of new ones is slower.
+#                     RecyclePerDayPct: deletions a day at most, in percent of MaxRandomBots (0: none, to 1000). One line
+#                     each in the log. CharDelete.Method of worldserver.conf applies: 0 (the CoA
+#                     packages) deletes at once, WITH NO WAY BACK, back up your database first; 1 (the default of the core) keeps the character
+#                     CharDelete.KeepDays days (it can be restored, and takes its space until then).
+#                     To delete nothing, set 0.
+#        Default:     -1, 10
+#                     -1 - automatic: on whenever Rerolls is on
+#                      0 - never: no character is deleted
+#                      1 - the same as -1
+#                     Any other value is taken as 0, with an error in the log.
+
+AiPlayerbot.CoaWorld.Population.RecycleRerolls = -1
+AiPlayerbot.CoaWorld.Population.RecyclePerDayPct = 10
+
+#    AiPlayerbot.CoaWorld.Population.SaleProtects
+#        Description: Whether a sale or a purchase concluded with a real player at the auction house keeps a reroll
+#                     from being deleted, for good. With one player on the realm, nearly all of what is bought there comes
+#                     from bots: kept for good, they would slowly stop the flow of new low level bots.
+#                     An auction under way with a player on the other side, and an epic bound when equipped on sale,
+#                     keep the bot until the auction ends, at 0 as at 1. Such a sale is noted at 0 too: set 1 later and
+#                     the bots noted before are kept as well. Read again by "reload config".
+#        Default:     0 - a concluded sale does not keep the bot
+#                     1 - it keeps the bot for good (any other value than 0 does the same)
+
+AiPlayerbot.CoaWorld.Population.SaleProtects = 0
+
 #    AiPlayerbot.CoaWorld.QuestTriggers.Enable
 #        Description: A quest objective given by walking into an area trigger (an exploration, or a kill credit
 #                     given by the trigger's script) sends the bot to the trigger's own place instead of the
@@ -3520,6 +3750,16 @@ AiPlayerbot.CoaWorld.RpgTargetSearchDistance = 75
 
 AiPlayerbot.CoaWorld.SmartScalePercentile = 100
 
+#    AiPlayerbot.CoaWorld.LfgBotLevelWindow
+#        Description: how close to your level the bots that join your Dungeon Finder queue are. The core puts each
+#                     player at their own level inside a Dungeon Finder dungeon, so a group of mixed levels can play.
+#                     The dungeon's own level range always holds, whatever the value.
+#        Default:     0  - within 2 levels of the players waiting, then within 5 after 2 minutes
+#                     5  - (any number up to 80) within that many levels from the start
+#                     -1 - any level the dungeon takes
+
+AiPlayerbot.CoaWorld.LfgBotLevelWindow = 0
+
 #    AiPlayerbot.CoaWorld.AiBudgetMs
 #        Description: Performance. A time budget for the bots' AI per map tick, in milliseconds. Once the bots of a
 #                     map have spent it in a tick, the next ones skip their AI for that tick (they think on the next
@@ -3541,8 +3781,8 @@ AiPlayerbot.CoaWorld.BotOnlyBgPace.IntervalMs = 500
 
 #    AiPlayerbot.CoaWorld.BgSim.Enable
 #        Description: Simulated battlegrounds. While no real player is queued for a battleground, free random bots
-#                     of one level bracket, Alliance against Horde, queue for Warsong Gulch or Arathi Basin and log out
-#                     unseen; after 10 to 25 minutes they come back with a win or a loss and the honor the core's
+#                     of one level bracket, Alliance against Horde, queue for a battleground (the weights below) and log out
+#                     unseen; after 8 to 40 minutes they come back with a win or a loss and the honor the core's
 #                     battleground gives. A bot may then buy one PvP piece that improves its gear, only from a vendor
 #                     spawned in the world that sells it for honor (none today: the honor waits). No instance is
 #                     loaded meanwhile.
@@ -3552,10 +3792,20 @@ AiPlayerbot.CoaWorld.BotOnlyBgPace.IntervalMs = 500
 #                     (AiPlayerbot.RandomBotAutoJoinBG is not used); real battles start for real players.
 #                     0: as before. In both cases, the bots look at the queues as soon as a real player queues.
 #        Default:     0
-#    AiPlayerbot.CoaWorld.BgSim.Matches            - simulated battlegrounds at the same time (2, at most 10)
+#    AiPlayerbot.CoaWorld.BgSim.Matches            - simulated battlegrounds at the same time (2, at most 20)
 #    AiPlayerbot.CoaWorld.BgSim.IntervalSeconds    - between two starts (300)
 #    AiPlayerbot.CoaWorld.BgSim.BotCooldownMinutes - before a bot goes again (60)
-#    AiPlayerbot.CoaWorld.BgSim.Shop               - buy PvP pieces with the honor (1)
+#    AiPlayerbot.CoaWorld.BgSim.MatchesPerDay      - started in a day, from midnight (0: no limit)
+#    AiPlayerbot.CoaWorld.BgSim.MinLevel, MaxLevel - the levels of the bots that go (10, 60)
+#    AiPlayerbot.CoaWorld.BgSim.WarsongWeight, ArathiWeight, EyeOfTheStormWeight, AkhenWeight, AlteracWeight
+#                                                  - how often each is drawn against the others, 0 to 100, 0: never
+#                                                    (1, 1, 1, 1, 0). A side needs half its team: 5 bots of a bracket in
+#                                                    Warsong Gulch, 8 in Arathi Basin and the Eye of the Storm, 3 in Akhen
+#                                                    City Ruins, 20 of level 60 in Alterac Valley. With too few for the one
+#                                                    drawn, another is.
+#    AiPlayerbot.CoaWorld.BgSim.Shop               - buy PvP pieces with the honor and the arena points (1): all a player
+#                                                    can buy, whatever the item level, from the vendors in the world;
+#                                                    Ascension.PvPVendors.ReleaseStage of coa.conf opens some of them
 #    AiPlayerbot.CoaWorld.BgSim.Announce           - a word when they go (1)
 #    AiPlayerbot.CoaWorld.BgSim.ShopEveryMinutes   - also spend the honor of real battlegrounds: a round of purchases
 #                                                    every N minutes, even with BgSim off, self-found realms included
@@ -3569,11 +3819,43 @@ AiPlayerbot.CoaWorld.BgSim.ReplaceAutoJoin = 0
 AiPlayerbot.CoaWorld.BgSim.Matches = 2
 AiPlayerbot.CoaWorld.BgSim.IntervalSeconds = 300
 AiPlayerbot.CoaWorld.BgSim.BotCooldownMinutes = 60
+AiPlayerbot.CoaWorld.BgSim.MatchesPerDay = 0
+AiPlayerbot.CoaWorld.BgSim.MinLevel = 10
+AiPlayerbot.CoaWorld.BgSim.MaxLevel = 60
+AiPlayerbot.CoaWorld.BgSim.WarsongWeight = 1
+AiPlayerbot.CoaWorld.BgSim.ArathiWeight = 1
+AiPlayerbot.CoaWorld.BgSim.EyeOfTheStormWeight = 1
+AiPlayerbot.CoaWorld.BgSim.AkhenWeight = 1
+AiPlayerbot.CoaWorld.BgSim.AlteracWeight = 0
 AiPlayerbot.CoaWorld.BgSim.Shop = 1
 AiPlayerbot.CoaWorld.BgSim.Announce = 1
 AiPlayerbot.CoaWorld.BgSim.ShopEveryMinutes = 20
 AiPlayerbot.CoaWorld.BgSim.ShopPieces = 3
 AiPlayerbot.CoaWorld.BgSim.ShopBotsPerTick = 4
+
+#    AiPlayerbot.CoaWorld.Pvp.RegularsPct
+#        Description: Percent of the level 60 random bots that live for PvP (0 to 100), always the same ones, shared
+#                     between the sides and the classes. They take the places first in battlegrounds of bots only,
+#                     simulated or not, and shop first. Any other level 60 bot joins such a battleground one minute
+#                     in five only, so it takes longer to fill. A battleground with a
+#                     real player in it or waiting fills as before. The bots of a player's guild can be among them;
+#                     it takes nothing from them. Also, any random bot wears the best rated arena title it earned;
+#                     none is given here. No bot is added.
+#        Default:     5
+#                     0 - none, and no title is put on
+
+AiPlayerbot.CoaWorld.Pvp.RegularsPct = 5
+
+#    AiPlayerbot.CoaWorld.Pvp.ArenaShopPiecesPerWeek
+#        Description: Pieces a random bot may buy for arena points in seven days (0 to 17), twice that for the bots of
+#                     RegularsPct. The bots saved these points in battlegrounds for a long time; bought at once, the
+#                     pieces would make all level 60 bots stronger in a day. Each bot starts at a moment of its own
+#                     in the first week. Only an upgrade, at the price, class, level and arena rating a player needs,
+#                     from vendors that stand in the world. Needs BgSim.Shop = 1.
+#        Default:     1
+#                     0 - none: honor and gold purchases go on
+
+AiPlayerbot.CoaWorld.Pvp.ArenaShopPiecesPerWeek = 1
 
 #    AiPlayerbot.CoaWorld.BgSim.RepShop            - the same visits also buy the blues and epics the factions'
 #                                                    quartermasters sell for gold at honored or better: the vendor's price
@@ -3765,13 +4047,17 @@ AiPlayerbot.CoaWorld.CapitalRaid.RewardSilverPerLevel = 50
 
 #    AiPlayerbot.CoaWorld.Guilds.PlayerGuildOnline
 #    AiPlayerbot.CoaWorld.Guilds.PlayerGuildOnlinePercent
-#        Description: With the online/offline rotation (EnablePeriodicOnlineOffline): while a real member of a guild
-#                     is online, the rotation logs in first the bot members of that guild, up to this share of them
-#                     (within the bot count), and they log out last. Needs Guilds.Enable.
-#        Default:     1 - on (3.0: the living world is the base); Percent 40
+#    AiPlayerbot.CoaWorld.Guilds.PlayerGuildSwapPerMinute
+#        Description: While a real member of a guild is online, this share of all the guild's bot members is online
+#                     too (100: all of them), and they log out last. The absent ones log in, up to SwapPerMinute
+#                     a minute, each in place of a free bot of the same faction from outside the players' guilds:
+#                     the bot count never changes. 0 SwapPerMinute: they only come as the rotation logs bots in.
+#                     Needs Guilds.Enable.
+#        Default:     1 - on (3.0: the living world is the base); Percent 40; SwapPerMinute 20 (at most 200)
 
 AiPlayerbot.CoaWorld.Guilds.PlayerGuildOnline = 1
 AiPlayerbot.CoaWorld.Guilds.PlayerGuildOnlinePercent = 40
+AiPlayerbot.CoaWorld.Guilds.PlayerGuildSwapPerMinute = 20
 
 #    AiPlayerbot.CoaWorld.Guilds.PlayerGuildProfessions
 #        Description: In a real player's guild, the bot members brought online first are those with a profession
@@ -3789,6 +4075,98 @@ AiPlayerbot.CoaWorld.Guilds.PlayerGuildProfessions = 1
 
 AiPlayerbot.CoaWorld.Guilds.PlayerGuildTeach = 1
 AiPlayerbot.CoaWorld.Events.Addon = 1
+
+#    AiPlayerbot.CoaWorld.RaidSim.Enable
+#        Description: the evening raids of the level 60 bots. From RaidSim.Hour, a few level 60 bots of each
+#                     side were in Molten Core with the raid each evening, and once a week the best geared were
+#                     in Zul'Gurub: the bosses' own loot tables rolled once for the raid, the bots' share for
+#                     their seats in it (10 of 40, 10 of 20), each piece to one it is an upgrade for. A bot is
+#                     locked to a raid for its week (from Monday), no gold is given. The raiders are away for the
+#                     time of the raid (AwayMinutes). Only a raid the realm's release stage has opened.
+#        Default:     0 - off (FTA: its bots go to level 70, these raids have nothing for them)
+#                     1 - on
+
+AiPlayerbot.CoaWorld.RaidSim.Enable = 0
+
+#    AiPlayerbot.CoaWorld.RaidSim.Hour
+#    AiPlayerbot.CoaWorld.RaidSim.MinItemLevel
+#    AiPlayerbot.CoaWorld.RaidSim.AwayMinutes
+#        Description: the realm's hour of the raids (0-23); the mean worn item level (15 pieces) a bot needs to go
+#                     (50 to 300); how long the raiders are out of the world (0 to 180, 0: they stay in it). Those of a
+#                     guild with a real player online stay, to talk of the raid in its chat. The realm's local hour:
+#                     a realm down all evening has no raid.
+#        Default:     21, 58, 60
+
+AiPlayerbot.CoaWorld.RaidSim.Hour = 21
+AiPlayerbot.CoaWorld.RaidSim.MinItemLevel = 58
+AiPlayerbot.CoaWorld.RaidSim.AwayMinutes = 60
+
+#    AiPlayerbot.CoaWorld.RaidSim.MoltenCoreBots
+#    AiPlayerbot.CoaWorld.RaidSim.OnyxiaBots
+#    AiPlayerbot.CoaWorld.RaidSim.BlackwingLairBots
+#    AiPlayerbot.CoaWorld.RaidSim.ZulGurubBots
+#        Description: the bots OF EACH SIDE an evening (0: none): 0 to 80 for the raids of 40, 0 to 40 for Zul'Gurub. More
+#                     than half a raid's seats make several raids: 40 in Molten Core are two groups of 20 a side, one
+#                     group a minute. Above the maximum, the maximum is used and the log says so. A bot goes once a week
+#                     to each raid: 40 a side every evening take 280 geared level 60 bots a side, else fewer go. Each
+#                     group rolls the bosses' loot: more bots gear up faster. Zul'Gurub and Blackwing Lair take the best
+#                     geared first, and not the same two weeks running. A piece goes only to a bot that can wear it.
+#                     Onyxia: her loot in this world database is mostly item level 232, which is never given: for now
+#                     her raid brings nearly nothing.
+#        Default:     10, 0, 0, 10
+
+AiPlayerbot.CoaWorld.RaidSim.MoltenCoreBots = 10
+AiPlayerbot.CoaWorld.RaidSim.OnyxiaBots = 0
+AiPlayerbot.CoaWorld.RaidSim.BlackwingLairBots = 0
+AiPlayerbot.CoaWorld.RaidSim.ZulGurubBots = 10
+
+#    AiPlayerbot.CoaWorld.RaidSim.MoltenCoreDays
+#    AiPlayerbot.CoaWorld.RaidSim.OnyxiaDays
+#    AiPlayerbot.CoaWorld.RaidSim.BlackwingLairDays
+#    AiPlayerbot.CoaWorld.RaidSim.ZulGurubDays
+#    AiPlayerbot.CoaWorld.RaidSim.ZulGurubWeekday
+#        Description: the days of each raid, 0 Monday to 6 Sunday, separated by commas ("2,6": Wednesday and Sunday).
+#                     Empty: every day; for Zul'Gurub, the day of ZulGurubWeekday (0 to 6).
+#        Default:     "0,1,2,3,4,5,6" for the raids of 40, "" for Zul'Gurub, 5
+
+AiPlayerbot.CoaWorld.RaidSim.MoltenCoreDays = "0,1,2,3,4,5,6"
+AiPlayerbot.CoaWorld.RaidSim.OnyxiaDays = "0,1,2,3,4,5,6"
+AiPlayerbot.CoaWorld.RaidSim.BlackwingLairDays = "0,1,2,3,4,5,6"
+AiPlayerbot.CoaWorld.RaidSim.ZulGurubDays = ""
+AiPlayerbot.CoaWorld.RaidSim.ZulGurubWeekday = 5
+
+#    AiPlayerbot.CoaWorld.RaidSim.Announce
+#        Description: a guild with 3 bots or more in an evening raid hears of it in its chat, from the CoA Live
+#                     bank: the start, a boss or two, the end or a piece of loot. 3 or 4 lines in about an hour,
+#                     one raid an evening for a guild, only while a real player of the guild is online.
+#        Default:     1 - on
+#                     0 - off
+
+AiPlayerbot.CoaWorld.RaidSim.Announce = 1
+
+#    AiPlayerbot.CoaWorld.SimExcludeGuilds
+#    AiPlayerbot.CoaWorld.SimExcludeBots
+#        Description: guilds, and characters, kept out of the simulated evening raids (RaidSim) and dungeon runs
+#                     (DungeonSim): names separated by commas, any case; a guild name keeps its inner spaces and
+#                     apostrophes. Useful for a guild where you play your own characters among bots. Only the
+#                     simulations: a bot kept out can still raid and run dungeons with a player.
+#                     The server log (CoaBots.log) says at start-up and on a reload which names it found.
+#                     Example: My Guild, Kel'Thuzad's Own
+#        Default:     "" - none
+
+AiPlayerbot.CoaWorld.SimExcludeGuilds = ""
+AiPlayerbot.CoaWorld.SimExcludeBots = ""
+
+#    AiPlayerbot.CoaWorld.SimGuildGroups
+#        Description: the bots of one guild run simulated dungeons and evening raids together, like a rival guild:
+#                     a dungeon group is built around 3 free bots of one guild, a raid around 5, other bots of the
+#                     faction filling the seats left (a tank, a healer). A run never waits for a full guild. The guild
+#                     is drawn evenly among those with enough free bots, so a big guild gets no more runs than a
+#                     small one. Cooldowns, runs per day, raid locks, item levels and the lists above still hold.
+#        Default:     1 - on
+#                     0 - off, groups as before
+
+AiPlayerbot.CoaWorld.SimGuildGroups = 1
 
 # Quality a looted item must reach to be written to the "playerbots.loot" logger:
 # 3 rare (blue), 4 epic, 5 legendary. Nothing is written unless worldserver.conf
@@ -3943,7 +4321,10 @@ AiPlayerbot.CoaDataFiles = 1
 #    AiPlayerbot.CoaBotSurname
 #        Description: Random bots carry the surname "Bot" ("Kegarink Bot"), so players tell them from
 #                     real players at a glance: nameplates, tooltips, chat, /who.
-#                     Applied at the next start: turned off, the bots take their own names back.
+#                     Applied at the next start: turned off, the bots take their own names back,
+#                     except those of a player's guild (AiPlayerbot.CoaRecruit.KeepRealGuildBots),
+#                     which keep the name they have, surname included, whatever this setting becomes.
+#                     The other way round too: such a bot without a surname is not given one.
 #                     Needs a client that shows two-word names (CoA client revision 8 or later).
 #                     To whisper a bot by typing its name: /w "Kegarink Bot" hello
 #                     From The Ashes takes one-word names of 12 letters only: 1 and 2 are read as 0.
@@ -4430,6 +4811,28 @@ AiPlayerbot.CoaPets.AutoBooks = 0
 
 AiPlayerbot.CoaAltBags.Enable = 1
 
+#    AiPlayerbot.CoaStatWeights.Enable
+#        Description: You can set how much each stat counts when one of your alts judges a piece of gear.
+#                     Whisper it "weights ?" to see its weights, "weights int 1.4 hit 0.9" to change some,
+#                     "weights int reset" or "weights reset" to go back to those of its specialization.
+#                     Kept for each alt and each of its specializations. Whisper only, and only for
+#                     the characters of your account or of a linked one, not random or addclass bots.
+#        Default:     1 - on
+#                     0 - off (the weights already set are kept, and not used)
+
+AiPlayerbot.CoaStatWeights.Enable = 1
+
+#    AiPlayerbot.CoaLongAbsentFirst.Enable
+#        Description: Which bots come online is drawn by chance when the server starts. Up to one in four
+#                     places of that draw goes to a bot away for ten days or more, in the place of another
+#                     of the same faction and level band, so that its mail does not expire. A bot of a
+#                     guild with a real player in it never gives its place. The number of bots online does
+#                     not change. Read at the server's start.
+#        Default:     1 - on
+#                     0 - off (chance alone)
+
+AiPlayerbot.CoaLongAbsentFirst.Enable = 1
+
 #    AiPlayerbot.CoaLive.DataFile.Enable
 #        Description: world.json for the CoA Dashboard (Population and Health pages): bots online by
 #                     zone, what they do, surnames, server tick. Written every 10 s, and only while the
@@ -4690,6 +5093,15 @@ AiPlayerbot.CoaTrust.Ranks = 0,100,500,1500,4000,10000
 #        Default:     1 (enabled)
 AiPlayerbot.CoaLfgRolePriority = 1
 
+#    AiPlayerbot.CoaLfgRoleMinGear
+#        Description: Dungeon finder: a random bot from level 10 that queues on its own takes the tank or healer
+#                     seat only if it wears at least this many pieces among its nine armor slots (head, shoulders,
+#                     chest, waist, legs, feet, wrists, hands, back) and its main hand; else it queues as a damage
+#                     dealer. A tank arriving with a weapon alone held the whole party back. The random bots of a
+#                     usual realm wear 8 pieces or more. 0: no check. At most 10.
+#        Default:     3
+AiPlayerbot.CoaLfgRoleMinGear = 3
+
 #    AiPlayerbot.CoaLive.StrandedMinutes
 #        Description: The last resort, after AiPlayerbot.CoaOrphanGroupReleaseDelay. A random bot that has not moved
 #                     for this many minutes, alive and out of combat, with nothing to wait for: in a group with no
@@ -4928,8 +5340,19 @@ AiPlayerbot.CoaMind.Actions = 1
 #    AiPlayerbot.CoaMind.Events
 #        Description: The bot remembers moments you lived together, noted by the game with no model call: a dungeon
 #                     done together, a resurrection, a duel, an order delivered.
+#                     With the model off (AiPlayerbot.CoaMind.Enable = 0) too: a bot that passes you may greet you
+#                     with that moment, from the CoA Live bank. "forget me" whispered to the bot erases them.
 #        Default:     1 (enabled)
 AiPlayerbot.CoaMind.Events = 1
+
+#    AiPlayerbot.CoaLive.RetreatPullGuard
+#        Description: In a group, a healer or damage dealer backing away from its target (flee) no longer takes a step
+#                     whose path crosses the aggro radius of an idle hostile mob, so it stops pulling a second pack
+#                     while kiting the first. If every step would cross one, it takes the one that reaches least deep.
+#                     Tanks, bots out of a group and the other moves are not affected. Independent of
+#                     AiPlayerbot.CoaBodyPullGuard.
+#        Default:     1 (enabled)
+AiPlayerbot.CoaLive.RetreatPullGuard = 1
 
 # Bots' minimum and maximum level when teleporting in and out of a zone, according to the new RPG strategy
 # Format: AiPlayerbot.ZoneBracket.zoneID = minLevel,maxLevel
@@ -5126,8 +5549,9 @@ AiPlayerbot.AutoTeleportForLevel = 1
 AiPlayerbot.RandomBotJoinBG = 1
 
 # Enable auto-joining of battlegrounds - have bots start battlegrounds and arenas on their own
-# CoA Bots 1.9 (PvP): on by default, with one Warsong Gulch, one Arathi Basin, one rated 2v2 and one rated 3v3
-# kept going at level 60 (the counts below). 0 = bots only fill the queues of players.
+# CoA Bots 1.9 (PvP): on by default, with one Warsong Gulch, one Arathi Basin, two rated 2v2 and three rated 3v3
+# kept going at level 60 (the counts below), and since 3.7.0 one Akhen City Ruins and one Eye of the Storm where
+# enough bots are online. 0 = bots only fill the queues of players.
 AiPlayerbot.RandomBotAutoJoinBG = 1
 
 # Required Configuration for RandomBotAutoJoinBG
@@ -5164,20 +5588,31 @@ AiPlayerbot.RandomBotAutoJoinBG = 1
 # Conquest of Azeroth stops at level 60: the upstream defaults (level 80 brackets) never filled a battle.
 # CoA's PvpDifficulty.dbc, not the list above: Warsong Gulch, Arathi Basin and Eye of the Storm all start at
 # level 10 (bracket 4 = 50-59, 5 = 60-69), Alterac Valley bracket 0 = 60, Isle of Conquest starts at 71.
-# Add lower brackets (e.g. WS 1,2,3,4) for levelling bots; Eye of the Storm needs a count above 0.
+# Add lower brackets (e.g. WS 1,2,3,4) for levelling bots; Eye of the Storm needs a count above 0. Akhen City Ruins has the
+# brackets of Warsong Gulch.
 # FTA: the brackets of level 70 bots (its PvpDifficulty.dbc: Alterac Valley 1 = 61-70, Eye of the Storm 1 = 70-79).
 AiPlayerbot.RandomBotAutoJoinWSBrackets = 6
 AiPlayerbot.RandomBotAutoJoinABBrackets = 5
 AiPlayerbot.RandomBotAutoJoinAVBrackets = 1
 AiPlayerbot.RandomBotAutoJoinEYBrackets = 1
 AiPlayerbot.RandomBotAutoJoinICBrackets = 1
+AiPlayerbot.RandomBotAutoJoinAkhenBrackets = 5
 
 # Battlegrounds battles count (per bracket):
 AiPlayerbot.RandomBotAutoJoinBGWSCount = 1
 AiPlayerbot.RandomBotAutoJoinBGABCount = 1
 AiPlayerbot.RandomBotAutoJoinBGAVCount = 0
-AiPlayerbot.RandomBotAutoJoinBGEYCount = 0
+AiPlayerbot.RandomBotAutoJoinBGEYCount = 1
 AiPlayerbot.RandomBotAutoJoinBGICCount = 0
+AiPlayerbot.RandomBotAutoJoinBGAkhenCount = 1
+
+# Akhen City Ruins, then the Eye of the Storm, start only while the battlegrounds bots keep going in the bracket hold
+# at most this percentage of its bots online, counted on the smaller faction. The other battlegrounds come first and
+# are not held back. At level 60 and 40 %: Akhen City Ruins from about 430 bots, the Eye of the Storm from about 650.
+# A battleground held back is said in the log. A count above 1 in RandomBotAutoJoinBGAkhenCount or
+# RandomBotAutoJoinBGEYCount is your own choice and is never held back.
+# 0 = no limit. Default: 40
+AiPlayerbot.RandomBotAutoJoinBGMaxSharePct = 40
 
 # Arena bracket (single bracket only):
 # CoA: 10 is the 60-64 bracket of the arenas, that of level 60 bots. Random bots make arena teams at
@@ -5186,28 +5621,70 @@ AiPlayerbot.RandomBotAutoJoinBGICCount = 0
 AiPlayerbot.RandomBotAutoJoinArenaBracket = 12
 
 # Arena battles count:
-# CoA: one rated 2v2 and one rated 3v3 kept going by the bots by default (1.9, PvP).
-AiPlayerbot.RandomBotAutoJoinBGRatedArena2v2Count = 1
-AiPlayerbot.RandomBotAutoJoinBGRatedArena3v3Count = 1
+# Rated matches the bots keep going between them, players or not (3.7.0; one of each before). Each needs two teams: with
+# the team counts at -1 below, about 200 level 60 bots on a server of 750 bots are enough for all five, fewer have a part
+# of them, and 2v2 comes first. With these defaults, the matches also hold at most RandomBotAutoJoinBGMaxSharePct of the
+# level 60 bots online, counted apart from the battlegrounds, and there are none under 20 of them. 0 = none.
+# With RandomBotArenaPairing at 1 (below), every 5 seconds the server picks two free teams of bots within the rating
+# limit of the core (Arena.MaxRatingDifference)
+# that did not just play each other, and queues both. It goes up to one match more than these counts, so that they hold
+# while one ends and the next starts. A team of players that waits in the queue comes first; one with a player in it is
+# never queued by the server.
+# Default: 2 (2v2), 3 (3v3)
+AiPlayerbot.RandomBotAutoJoinBGRatedArena2v2Count = 2
+AiPlayerbot.RandomBotAutoJoinBGRatedArena3v3Count = 3
 AiPlayerbot.RandomBotAutoJoinBGRatedArena5v5Count = 0
 
 # Randombot arena team count
-# Teams are created when bots are initialized on server restart.
-# You may need to first delete all arena teams, then reinitialize bots.
-# Warning: Reinitializing bots completely resets them (command in game: .playerbots rndbot init)
+# Teams are made and filled on their own, a few bots a minute, from the level 60 bots online.
 # Bots only join one arena team to avoid queueing issues. Take that into account when increasing count.
-# Default: 2v2: 10 (20 Bots), 3v3: 10 (30 bots), 5v5: 0 (CoA has no 5v5; bot 5v5 teams left from before are disbanded at start)
+# -1: the count follows RandomBotArenaPct and RandomBotArenaMaxPctOfLevel60 below, on a large server as on a small one.
+# Any other count is your own choice: made whole, each format apart, and the other format keeps its part of the bots.
+# The bots of the teams that play between them are kept for the arenas (RandomBotArenaPairing = 1): no battleground between
+# bots, no flight, and PvP gear all the time. From 20 level 60 bots, two or three teams of each format are there at least, with no more than half of
+# those of a faction: the teams over the share live as the other bots do, and play only when a player waits in the queue.
+# Two matches of a format at once take 8 teams of it to be there most of the time, 12 to be there nearly always.
+# Teams already made are never disbanded for this; an incomplete one over the count is no longer filled.
 # Not used with the bot pool (BotPool.ArenaTeams*).
-AiPlayerbot.RandomBotArenaTeam2v2Count = 10
-AiPlayerbot.RandomBotArenaTeam3v3Count = 10
+# Default: 2v2 and 3v3: -1 (3.7.0; 10 before), 5v5: 0 (CoA has no 5v5; bot 5v5 teams left from before are disbanded at start)
+# A count of 0 disbands the bot teams of that format at start, never one with a player in it. Such a team is not filled
+# nor signed up for matches by the server: its player does it. If its bot captain is deleted for good, the player
+# becomes captain (not from the character screen with CharDelete.Method = 1 in worldserver.conf).
+AiPlayerbot.RandomBotArenaTeam2v2Count = -1
+AiPlayerbot.RandomBotArenaTeam3v3Count = -1
 AiPlayerbot.RandomBotArenaTeam5v5Count = 0
 
-# Arena rating is randomized on team creation.
+# Not used with the bot pool, whose teams play against players only: the next three.
+# How the teams of bots get to their rated matches (3.7.0). 1: the server picks two teams that can play each other every
+# five seconds and queues them together. 0: as before, each captain queues its team on its own and waits there for
+# another; the teams then keep no PvP gear on between their matches, and go to battlegrounds when their matches are full.
+# The number of teams follows the same settings either way.
+# Default: 1
+AiPlayerbot.RandomBotArenaPairing = 1
+
+# The bots that live for the rated arenas, in percent of the random bots of the server: 60 at 1,500 bots, in 12 teams of
+# 2v2 and 12 of 3v3. 2v2 comes first with few of them.
+# 0 = no match between bots while the 2v2 and 3v3 team counts are at -1; their teams still play against players.
+# 5v5 is not part of this share: it follows its own two counts (RandomBotArenaTeam5v5Count and
+# RandomBotAutoJoinBGRatedArena5v5Count). To have no match between bots at all, whatever the team counts, set the three
+# RandomBotAutoJoinBGRatedArena*Count to 0. Either way, unless a player waits in the queue with RandomBotArenaPairing = 0:
+# two teams of bots that come for the player may then meet.
+# Default: 4
+AiPlayerbot.RandomBotArenaPct = 4
+
+# They are never more than this percentage of the level 60 bots online: on a new server, the first bots to reach level 60
+# go to dungeons. At 1,500 bots, 200 level 60 bots give 30 of them (6 teams of each format), 50 give 7 (3 teams of 2v2).
+# 0 = no such limit. Default: 15
+AiPlayerbot.RandomBotArenaMaxPctOfLevel60 = 15
+
+# Arena rating is randomized on team creation, then moves with the matches. Teams already made keep their rating.
+# FTA: the whole spread, for the teams of the bot pool. Without the pool, teams close to each other (upstream: 1600 and
+# 1400) find opponents from the first day: the core pairs within 150 points.
 # Default: Max: 2200, Min: 0
 AiPlayerbot.RandomBotArenaTeamMaxRating = 2200
 AiPlayerbot.RandomBotArenaTeamMinRating = 0
 
-# Delete all randombot (and any addclass bot) arena teams on startup. While enabled,
+# Delete all randombot (and any addclass bot) arena teams on startup, except those with a player in them. While enabled,
 # no new randombot arena teams are created or joined. Set back to 0 and restart the
 # server to resume normal randombot arena team assignment.
 AiPlayerbot.DeleteRandomBotArenaTeams = 0
@@ -6308,8 +6785,10 @@ AiPlayerbot.CoaEconomy.AHBot.EmptyOldAuctions = 0
 # reach yet. Read again by ".reload config" and ".ahbot reload".
 #    Enable  1 = on (default), 0 = off.
 #    Stacks  Auctions of each material the house makes sure of, 1 to 5 (default 2).
+#    Consumables  1 = the healing and mana potions and the bandages of levels 1 to 60 too (default), 0 = materials only.
 AiPlayerbot.CoaEconomy.AHBot.MaterialFloor.Enable = 1
 AiPlayerbot.CoaEconomy.AHBot.MaterialFloor.Stacks = 2
+AiPlayerbot.CoaEconomy.AHBot.MaterialFloor.Consumables = 1
 
 # Auction house bot, buyer of crafting materials (3.1.4): the house buyer (AuctionHouseBot.Buyer.Enabled) looks first at
 # the materials of the floor above that players and bots list, and pays up to PricePercent of the house's own value
@@ -6463,6 +6942,8 @@ AiPlayerbot.CoaEconomy.RpgSell.BagPercent = 70
 #    VisitsPerTick         Visits run per world update, to spread the cost (default 2).
 #    DurationHours         Auction duration: 12, 24 or 48 (default 24).
 #    MaxScan               Gear auctions looked at per visit for an upgrade (default 300).
+#    ScanAnywhere          1 = they are looked at from a random place in the house (default), so a new listing has the
+#                          same chance as an old one; 0 = the oldest first, as before.
 #    MaxPerItem            A bot lists an item only while its house holds fewer auctions of it (default 10; 0 = no
 #                          cap): one craft or one loot no longer fills the house (700 of one cloth seen).
 #    MaxPerUpgradeKit      The same for an upgrade kit ("Essence of Fire Upgrade Kit": 50 at a time seen; default 3).
@@ -6477,6 +6958,7 @@ AiPlayerbot.CoaEconomy.BotAuctions.MaxBudgetPercent = 30
 AiPlayerbot.CoaEconomy.BotAuctions.VisitsPerTick = 2
 AiPlayerbot.CoaEconomy.BotAuctions.DurationHours = 24
 AiPlayerbot.CoaEconomy.BotAuctions.MaxScan = 300
+AiPlayerbot.CoaEconomy.BotAuctions.ScanAnywhere = 1
 
 # Diagnostic (3.2): each piece or bag a bot buys at an auction house visit (its gold, its budget, the gain), and once an
 # hour the counts of the self-found and the classic bots apart (visits, visits without budget or with nothing worth
@@ -6503,7 +6985,8 @@ AiPlayerbot.CoaEconomy.BotAuctions.Shop.IntervalMinutes = 60
 #                                RemoteSell.MaxItems (default 2) of what a visit would list, at the same price, only when
 #                                the house pays more than the vendor after its cut.
 #    RemoteTrade.MaxBotsPerPass  Bots served per pass, one pass every 30 s (default 20); the turns are spread over the
-#                                interval. BuyLog counts the turns, buys, listings and the time of the passes.
+#                                interval, and one bot is served per world update. BuyLog counts the turns, buys and
+#                                listings, the time per bot served and how many were waiting.
 AiPlayerbot.CoaEconomy.RemoteBuy.Enable = 1
 AiPlayerbot.CoaEconomy.RemoteBuy.IntervalMinutes = 60
 AiPlayerbot.CoaEconomy.RemoteSell.Enable = 1
@@ -6617,9 +7100,9 @@ AiPlayerbot.CoaEconomy.SelfStudy.Log = 0
 
 # Enchantment orders (3.3.1): a random bot without Enchanting, resting in a city or an inn (alone or back from a group
 # with a player), now and then has an enchanter bot put an enchantment on one piece it wears: its best piece with no
-# permanent enchantment, an epic one first, then a rare one (below HighLevel, a green one close to its level too; never
-# a ring, which only its enchanter may enchant), and the best enchantment for it that an enchanter bot online of its
-# faction knows (one in the same zone first). It pays in real gold: the reagents at their price (a vendor's, else the
+# permanent enchantment, an epic one first, then a rare one, then a green one close to its level (3.5.3: at 60 too;
+# never a ring, which only its enchanter may enchant), and the best enchantment for it that an enchanter bot online of
+# its faction knows (one in the same zone first). It pays in real gold: the reagents at their price (a vendor's, else the
 # market's) plus the enchanter's fee (FeePercent of the reagents, at least MinFeePerLevel copper per level), given to
 # that enchanter; never more than MaxGoldPercent of its gold nor MaxCopperPerLevel times its level. One piece per order,
 # at most one order per IntervalHours (half that from HighLevel on). A piece that already carries an enchantment (the
@@ -6902,6 +7385,12 @@ AiPlayerbot.CoaEconomy.BotMail.DeleteEmptyAuctionMail = 1
 AiPlayerbot.CoaEconomy.BotMail.StartupPurge.Enable = 1
 AiPlayerbot.CoaEconomy.BotMail.StartupPurge.BatchSize = 2000
 
+# Item recovery (3.7.0). The core's Item Recovery service writes every item sold to a vendor or destroyed to the
+# table recovery_item_snapshot, so that its owner can get it back. The random bots' loot filled it for nothing: 130 000
+# rows a day on a realm of 1500 bots. Players, alt-bots and addclass bots keep the service whatever the value.
+#    0 = the random bots' items are not written (default), 1 = they are, as before.
+AiPlayerbot.CoaEconomy.BotItemRecovery = 0
+
 ###################################################################################################
 #  CoA Combat — owned by the CoA Combat session
 # CoA Combat
@@ -6918,7 +7407,11 @@ AiPlayerbot.CoaCombat.BreathGuard.Enable = 1
 # AiPlayerbot.CoaCombat.StuckCombat.Enable
 #     Description: Stuck combat breaker outside a Dungeon Clear run. A grouped bot in a dungeon or raid, in combat
 #                  with nothing hitting it, no target, and nothing reachable coming for it, has its combat cleared
-#                  after the timeout below. Never during a raid boss encounter. Always on inside a Dungeon Clear run.
+#                  after the timeout below. It waits while the dungeon reports a boss fight in progress (some, like
+#                  Scholomance, report none), or while another member of the group or raid within 100 yd fights an
+#                  enemy it sees. In a Dungeon Clear run led by a bot tank it is on whatever this key says, except
+#                  while the run is paused or during Karazhan's chess event. With a player as the tank, this key
+#                  decides.
 #     Default:     1 - (Enabled, since 3.1.6)
 #                  0 - (Disabled)
 
@@ -6955,6 +7448,120 @@ AiPlayerbot.CoaCombat.SunkenTemple.Enable = 1
 #                  1 - (Enabled)
 
 AiPlayerbot.CoaCombat.Telegraph.Enable = 0
+# AiPlayerbot.CoaCombat.FightCues.Enable
+#     Description: In a dungeon or raid group, the bots move as a boss' mark asks: the one who carries a bomb walks
+#                  off (Thaurissan, Thermaplugg, Mother Smolderweb, Kazzak, Soggoth, Emeriss), the group gathers on a shared hit (Setis,
+#                  Snowgrave), and everyone leaves a boss that hits all around it (Rattlegore, exploding Anubisath).
+#                  The world bosses need AiPlayerbot.CoaCombat.WorldBosses.Enable as well.
+#                  Not covered: Kazzak's mark on a bot without mana explodes at once, and a tank or melee
+#                  infected by Emeriss stays in the fight, beside the others.
+#                  Read when a bot logs in: restart after a change.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.FightCues.Enable = 0
+# AiPlayerbot.CoaCombat.KillFirst.Enable
+#     Description: Adds named by the module die before the boss: Ayamiss' larva, Thermaplugg's bombs, the Spawns
+#                  of Fankriss, Rivendare's skeletons, Willey's riflemen, Kaldros' witches, Mar'li's hatching eggs,
+#                  Moam's fiends, Lethon's shades. Needs AiPlayerbot.CoaDungeonPriorities, and
+#                  AiPlayerbot.CoaCombat.WorldBosses.Enable for Kaldros and Lethon.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.KillFirst.Enable = 0
+# AiPlayerbot.CoaCombat.BossPools.Enable
+#     Description: The bots leave Aku'mai's Shadow Pools (Heroic, Mythic), the spills of the Crown Chemical Co.
+#                  and Ouro's mounds.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.BossPools.Enable = 0
+# AiPlayerbot.CoaCombat.KillOrder.Enable
+#     Description: Whom the bots do not shoot yet, or at all: Beauty's pups while she lives, the bug trio one after the
+#                  other (Yauj, Vem, Kri), Sothos while Jarien lives, the Shadows of Obsidius, Yeggeth while
+#                  his shield throws the blows back.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.KillOrder.Enable = 0
+# AiPlayerbot.CoaCombat.Greench.Enable
+#     Description: Winter Veil: three bots of the raid lasso the reindeer of the Greench's sleigh.
+#                  Read when a bot logs in: restart after a change.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.Greench.Enable = 0
+# AiPlayerbot.CoaCombat.BlackrockCaverns.Enable
+#     Description: Blackrock Caverns: Rom'ogg's chains, Karsh's lava fountain, Corla's nether beams.
+#                  Read when a bot logs in: restart after a change.
+#     Default:     1 - (Enabled)
+#                  0 - (Disabled)
+
+AiPlayerbot.CoaCombat.BlackrockCaverns.Enable = 1
+# AiPlayerbot.CoaCombat.BuruEggs.Enable
+#     Description: Buru the Gorger: his prey leads him to his eggs, the ranged bots burst them. Needs
+#                  AiPlayerbot.CoaCombat.AhnQiraj.Enable.
+#                  Read when a bot logs in: restart after a change.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.BuruEggs.Enable = 0
+# AiPlayerbot.CoaCombat.Basalthane.Enable
+#     Description: Basalthane, in Onyxia's Lair: his Molten Bloods, his pillars, and the change of tank.
+#                  Read when a bot logs in: restart after a change.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.Basalthane.Enable = 0
+# AiPlayerbot.CoaCombat.WakingTears.Enable
+#     Description: The Will of Soggoth and Azil: the bots leave the tears their Waking Tear opens, and stay out.
+#                  Read at the start of the server.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.WakingTears.Enable = 0
+# AiPlayerbot.CoaCombat.WorldBossShrines.Enable
+#     Description: The bots within 80 yd of a CoA world boss' shrine touch it after the player they follow, to enter
+#                  the boss' map and to leave it. A shrine that refuses a bot three times (the difficulty, a closed
+#                  raid) is left alone. Without it, call them with "summon".
+#                  Read when a bot logs in: restart after a change.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.WorldBossShrines.Enable = 0
+# AiPlayerbot.CoaCombat.WorldBosses.Enable
+#     Description: Lets FightCues and KillFirst work against the world bosses too, in the open world or in their
+#                  lairs: the marks of Kazzak, Soggoth, Emeriss, Setis and Snowgrave, Kaldros' witches, Lethon's
+#                  shades. Those two must be on as well.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.WorldBosses.Enable = 0
+# AiPlayerbot.CoaCombat.Atalzul.Enable
+#     Description: Atal'zul: the bots hold the Altars of the Soul Vessel once their player channels one, and break
+#                  a Soul Vessel during Spectral Veil.
+#                  Read when a bot enters the map.
+#     Default:     1 - (Enabled)
+#                  0 - (Disabled)
+
+AiPlayerbot.CoaCombat.Atalzul.Enable = 1
+# AiPlayerbot.CoaCombat.QuietWay.Enable
+#     Description: In a five-man dungeon, a healer waits up to 5 seconds rather than walk past an idle pack to an
+#                  ally above half health, unless a player tanks. Out of a fight, a bot does the same on its way
+#                  to a loot, then passes it for 30 seconds. See AiPlayerbot.CoaReachPathGuard.Enable for the
+#                  way to an enemy.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.QuietWay.Enable = 0
+# AiPlayerbot.CoaCombat.Manastorm.Enable
+#     Description: Manastorm: the bots of a group leave the ground marked by the floor's affixes before it hits.
+#                  Below 60% health, all but the tank hold their attack spells on a creature that reflects, but not
+#                  their interrupts and dispels.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.Manastorm.Enable = 0
 # AiPlayerbot.CoaCombat.PursuitStop.Enable
 #     Description: In a dungeon or raid group, a bot that is not the tank does not run after a fleeing mob when
 #                  the chase would end more than 20 yd from its tank (the mob runs for help and brings the next pack).
@@ -6971,6 +7578,22 @@ AiPlayerbot.CoaCombat.PursuitStop.Enable = 0
 #                  1 - (Enabled)
 
 AiPlayerbot.CoaCombat.OffTank.Enable = 0
+# AiPlayerbot.CoaCombat.CounterHold.Enable
+#     Description: Mr. Smite's Retaliation (Deadmines, Heroic and Mythic) answers each melee special with a strike of
+#                  his own for 10 s: the melee bots hold their specials meanwhile and go on with their white hits. The
+#                  tank goes on as before.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.CounterHold.Enable = 0
+# AiPlayerbot.CoaCombat.PvpReaction.Enable
+#     Description: Against a player, a bot interrupts a cast a quarter to two thirds of a second after it started, as a
+#                  person would, and never the instant it starts. Creatures are interrupted as before.
+#                  The bots interrupt players less often with it.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.PvpReaction.Enable = 0
 # AiPlayerbot.CoaCombat.GearScore.Enable
 #     Description: Item set bonuses and raid tokens count in the bots' choice of gear. A set piece is worth the set
 #                  bonus it unlocks with the pieces already worn (and swapping it out costs that bonus); a raid token
@@ -6998,6 +7621,42 @@ AiPlayerbot.CoaCombat.LootNeedWaitSeconds = 20
 AiPlayerbot.CoaCombat.MoltenCore.Enable = 1
 
 #
+# AiPlayerbot.CoaCombat.MoltenCore.GeddonBomb.Enable
+#     Description: On Baron Geddon, the bot carrying Living Bomb turns aside from the enemies that are not fighting
+#                  yet, up to a quarter turn, and looks for a place away from the other bots and from the lava. At 0 it
+#                  runs straight away from the raid. Needs AiPlayerbot.CoaCombat.MoltenCore.Enable. A change takes a
+#                  restart of the server.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.MoltenCore.GeddonBomb.Enable = 0
+
+#
+# AiPlayerbot.CoaCombat.SelfAreaSpells.Enable
+#     Description: The area spells that go off around their caster (Seismic Wave, Requiem, Carapace Crash) go off
+#                  around the bot, as for a player. The bot keeps one for when its target is in reach, or for at least
+#                  three hurt allies around it when the spell heals. In dungeons and raids it also holds one that
+#                  would strike an enemy that is not fighting yet (AiPlayerbot.CoaAoeNoIdlePull). At 0 they go off
+#                  around the bot's target, however far. A change takes a restart of the server.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.SelfAreaSpells.Enable = 0
+
+#
+# AiPlayerbot.CoaCombat.AreaSpellsHoldIdle.Enable
+#     Description: In dungeons, not in raids, a bot holds an attack that leaves an area on the ground (Conjure Storm)
+#                  while a monster at rest is inside it, or on patrol close enough to walk into it: up to 30 yards
+#                  away, even behind a wall. The bot uses another attack and tries again two seconds later. Area
+#                  attacks that strike once are not touched. In Shadowfang Keep on Normal, with one test group, a
+#                  storm on a patrol cost 3 runs of 8 without it, and none of 8 with it. Needs
+#                  AiPlayerbot.CoaAoeNoIdlePull. A change takes a restart of the server.
+#     Default:     1 - (Enabled)
+#                  0 - (Disabled)
+
+AiPlayerbot.CoaCombat.AreaSpellsHoldIdle.Enable = 1
+
+#
 # AiPlayerbot.CoaCombat.BlackwingLair.Enable
 #     Description: The CoA Combat fixes to the bots' Blackwing Lair strategy: tank swaps on Firemaw (Scorched) and
 #                  Ebonroc (Shadow of Ebonroc), the raid behind Chromaggus and the Red affliction cured first, no
@@ -7010,12 +7669,23 @@ AiPlayerbot.CoaCombat.BlackwingLair.Enable = 1
 #
 # AiPlayerbot.CoaCombat.ZulGurub.Enable
 #     Description: The CoA Combat fixes to the bots' Zul'Gurub strategy: Mandokir's CoA gaze, Hakkar's CoA heart and
-#                  the poison pools during Blood Siphon, kill orders on Thekal's zealots and Jin'do's totems, the
-#                  prey of Gri'lek runs. The stock strategy is unchanged when this is 0.
+#                  Sons, the poison pools during Blood Siphon, kill orders on Thekal's zealots and Jin'do's totems, the
+#                  bots Jin'do curses take his Shades first and guard themselves late in the curse, the prey of
+#                  Gri'lek runs. The stock strategy is unchanged when this is 0.
 #     Default:     1 - (Enabled, since 3.1.6)
 #                  0 - (Disabled)
 
 AiPlayerbot.CoaCombat.ZulGurub.Enable = 1
+
+#
+# AiPlayerbot.CoaCombat.ZulGurub.HakkarSons.Enable
+#     Description: The damage dealers leave a lone Son of Hakkar to the tanks until Blood Siphon, then kill it before
+#                  the Heart: its pool of poisoned blood, which lasts 20 seconds, turns the siphon against Hakkar. At 0
+#                  they kill each Son as it joins, after the Heart. Needs AiPlayerbot.CoaCombat.ZulGurub.Enable.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
+
+AiPlayerbot.CoaCombat.ZulGurub.HakkarSons.Enable = 0
 
 #
 # AiPlayerbot.CoaCombat.AhnQiraj.Enable
@@ -7051,11 +7721,12 @@ AiPlayerbot.CoaCombat.LootNeedEpicOnly = 0
 #     Description: Dire Maul West, Eldreth Spectre and Phantasm: Call of the Grave is a curse on everyone within 5 yd
 #                  that deals all its damage at once after 60 s (more than a damage dealer's health in mythic). Every
 #                  bot that can remove a curse removes it first, and the melee damage dealers keep out of the
-#                  casters' 5 yd. Works in a group led by a player and in Dungeon Clear runs.
-#     Default:     1 - (Enabled, since 3.1.6)
-#                  0 - (Disabled)
+#                  casters' 5 yd. Works in a group led by a player and in Dungeon Clear runs. Off by default since 3.7:
+#                  it needs more work. Restart to apply.
+#     Default:     0 - (Disabled)
+#                  1 - (Enabled)
 
-AiPlayerbot.CoaCombat.CallOfTheGrave.Enable = 1
+AiPlayerbot.CoaCombat.CallOfTheGrave.Enable = 0
 
 #
 # AiPlayerbot.CoaCombat.PlayerLed.Enable

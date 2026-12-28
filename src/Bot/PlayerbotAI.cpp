@@ -5,9 +5,17 @@
  */
 
 #include "PlayerbotAI.h"
+#include "BlackrockCavernsShared.h"
 #include "CoaWorldItemOrigin.h"
 #include "CoaBotRaces.h"
+#include "CoaDispelHold.h"
+#include "CoaIdlePullRules.h"
+#include "CoaSelfArea.h"
+#include "CoaSelfAreaRules.h"
+#include "Config.h"
 #include "CoaKeySpells.h"
+#include "CoaManastormReflectRule.h"
+#include "CoaManastormZones.h"
 #include "CoaLiveMind.h"
 
 #include "CoaLive.h"
@@ -16,16 +24,21 @@
 #include "CoaPet.h"
 #include "CoaHearthWithMaster.h"
 #include "CoaBotMute.h"
+#include "CoaBossMoves.h"
+#include "CoaCounterRule.h"
+#include "CoaStatWeightsRules.h"
 #include "CoaAltGive.h"
 #include "CoaEconomyRules.h"
 #include "CoaWorldBots.h"
 #include "CoaClassicBags.h"
 #include "CoaQuestNotice.h"
 #include "CoaFishingGear.h"
+#include "CoaKnockbackCeilingRules.h"
 #include "CoaSafeMoveRules.h"
 #include "CoaBotWhy.h"
 #include "CoaStranded.h"
 #include "CoaMoveAudit.h"
+#include "CoaDungeonLimitRules.h"
 #include "CurrentTargetValue.h"
 
 #include <set>
@@ -37,6 +50,7 @@
 #include "CoaWildcard.h"
 #include "CoaReborn.h"
 #include "CoaMissionMgr.h"
+#include "AiClock.h"
 #include "AiFactory.h"
 #include "BudgetValues.h"
 #include "CellImpl.h"
@@ -46,6 +60,7 @@
 #include "CheckMountStateAction.h"
 #include "Common.h"
 #include "CreatureData.h"
+#include "CreatureGroups.h"
 #include "DBCStores.h"
 #include "EmoteAction.h"
 #include "Engine.h"
@@ -99,8 +114,11 @@
 #include "UpdateTime.h"
 #include "Vehicle.h"
 #include "AscensionSpecialization.h"
+#include <algorithm>
 #include <array>
+#include <bitset>
 #include <cmath>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -118,36 +136,89 @@ constexpr uint32 SPELL_GRAVITY_LAPSE_MGT = 44226;
 
 // A creature an enemy area spell centred on (x, y, z) would hit although it isn't fighting yet:
 // neutral or hostile, attackable, not a critter, totem, trigger or player-controlled unit.
+// `seconds`: how long the area stays on the ground, when patrols that may walk into it count too.
 class IdleCreatureInAoeCheck
 {
 public:
     IdleCreatureInAoeCheck(Player* bot, SpellInfo const* spellInfo, float x, float y, float z, float radius,
-                           Unit const* skip)
-        : _bot(bot), _spellInfo(spellInfo), _x(x), _y(y), _z(z), _radius(radius), _skip(skip) {}
+                           float margin, Unit const* skip, float seconds)
+        : _bot(bot), _spellInfo(spellInfo), _x(x), _y(y), _z(z), _radius(radius), _margin(margin), _skip(skip),
+          _seconds(seconds) {}
 
     bool operator()(Unit* unit)
     {
         Creature* creature = unit->ToCreature();
-        if (!creature || creature == _skip || !creature->IsAlive() || creature->IsInCombat() ||
-            creature->IsInEvadeMode())
+        if (!creature || creature == _skip || creature->IsInEvadeMode())
             return false;
 
         if (creature->IsCritter() || creature->IsTotem() || creature->IsTrigger() ||
             creature->IsControlledByPlayer() || !creature->IsVisible())
             return false;
 
-        return creature->IsWithinDist3d(_x, _y, _z, _radius) && _bot->IsValidAttackTarget(creature, _spellInfo);
+        return CoaIdlePullRules::WouldPull(creature->IsAlive(), creature->IsInCombat(), creature->GetPositionX() - _x,
+                                           creature->GetPositionY() - _y, creature->GetPositionZ() - _z,
+                                           creature->GetObjectSize(), _radius, _margin + Walk(creature)) &&
+               _bot->IsValidAttackTarget(creature, _spellInfo);
     }
 
 private:
+    float Walk(Creature const* creature) const
+    {
+        if (_seconds <= 0.0f)
+            return 0.0f;
+
+        return CoaIdlePullRules::PatrolWalk(CoaSelfArea::Patrols(creature),
+                                            creature->GetSpeed(creature->IsWalking() ? MOVE_WALK : MOVE_RUN), _seconds,
+                                            _radius);
+    }
+
     Player* _bot;
     SpellInfo const* _spellInfo;
-    float _x, _y, _z, _radius;
+    float _x, _y, _z, _radius, _margin;
     Unit const* _skip;
+    float _seconds;
 };
 }
 
-bool PlayerbotAI::AoeWouldPullIdleCreature(SpellInfo const* spellInfo, float x, float y, float z, Unit const* skip)
+// The key is read once: a change takes a restart.
+bool CoaSelfArea::HoldsGroundAreas(Player const* bot)
+{
+    static bool const on = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaCombat.AreaSpellsHoldIdle.Enable", true);
+    Map const* const map = bot->FindMap();
+    return map && CoaIdlePullRules::HoldsGroundAreas(on, map->IsDungeon(), map->IsRaid());
+}
+
+float CoaSelfArea::GroundSeconds(SpellInfo const* info)
+{
+    if (!info || info->GetMaxDuration() <= 0)
+        return 0.0f;
+
+    // For enemies only: a grove that heals, or the mark under a tentacle, wakes nobody.
+    auto const strikes = [](SpellImplicitTargetInfo const& target)
+    {
+        return target.GetTarget() == TARGET_DEST_DYNOBJ_ENEMY ||
+               (target.IsArea() && target.GetCheckType() == TARGET_CHECK_ENEMY);
+    };
+    for (SpellEffectInfo const& effect : info->Effects)
+        if (effect.IsEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA) && (strikes(effect.TargetA) || strikes(effect.TargetB)))
+            return info->GetMaxDuration() / 1000.0f;
+
+    return 0.0f;
+}
+
+bool CoaSelfArea::Patrols(Creature const* creature)
+{
+    if (creature->GetDefaultMovementType() == WAYPOINT_MOTION_TYPE)
+        return true;
+
+    CreatureGroup const* const formation = creature->GetFormation();
+    Creature const* const leader = formation ? formation->GetLeader() : nullptr;
+    return leader && leader != creature && leader->IsAlive() &&
+           leader->GetDefaultMovementType() == WAYPOINT_MOTION_TYPE;
+}
+
+bool PlayerbotAI::AoeWouldPullIdleCreature(SpellInfo const* spellInfo, float x, float y, float z, Unit const* skip,
+                                           float margin, Unit** idle)
 {
     // AiPlayerbot.CoaAoeNoIdlePull, in dungeons and raids only: outside, a pulled mob is one more mob, and the
     // grid search would run for every area spell of thousands of random bots.
@@ -174,11 +245,94 @@ bool PlayerbotAI::AoeWouldPullIdleCreature(SpellInfo const* spellInfo, float x, 
         return false;
 
     Unit* found = nullptr;
-    IdleCreatureInAoeCheck check(bot, spellInfo, x, y, z, radius, skip);
+    // An area that stays on the ground also takes the patrol that walks into it: a Conjure Storm of 12 seconds woke a
+    // guard that came 5 seconds later (Shadowfang Keep, 26/12).
+    float const seconds = CoaSelfArea::HoldsGroundAreas(bot) ? CoaSelfArea::GroundSeconds(spellInfo) : 0.0f;
+    float const search = seconds > 0.0f ? std::max(radius, CoaIdlePullRules::PATROL_REACH) : radius;
+    IdleCreatureInAoeCheck check(bot, spellInfo, x, y, z, radius, margin, skip, seconds);
     Acore::UnitSearcher<IdleCreatureInAoeCheck> searcher(bot, found, check);
     // The check adds each creature's own size, so search a little wider than the spell's radius.
-    Cell::VisitObjects(x, y, bot->GetMap(), searcher, radius + 10.0f);
+    Cell::VisitObjects(x, y, bot->GetMap(), searcher, search + margin + 10.0f);
+    if (idle)
+        *idle = found;
     return found != nullptr;
+}
+
+// Read once, at the first area spell: a change takes a restart.
+static bool SelfAreaSpellsOn()
+{
+    static bool const on = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaCombat.SelfAreaSpells.Enable", false);
+    return on;
+}
+
+bool CoaSelfArea::LandsOnCaster(SpellInfo const* info)
+{
+    if (!info || !SelfAreaSpellsOn())
+        return false;
+
+    bool const strikesArea = std::any_of(info->Effects.begin(), info->Effects.end(), [](SpellEffectInfo const& effect)
+        { return effect.IsEffect() && (effect.TargetA.IsArea() || effect.TargetB.IsArea()); });
+    uint32 const needed = info->GetExplicitTargetMask();
+    return CoaSelfAreaRules::LandsOnCaster(info->RangeEntry && info->RangeEntry->ID == 1,  // "Self Only"
+                                           strikesArea, needed & TARGET_FLAG_DEST_LOCATION,
+                                           needed & TARGET_FLAG_UNIT_MASK,
+                                           info->Targets & TARGET_FLAG_DEST_LOCATION);
+}
+
+CoaSelfArea::Verdict CoaSelfArea::Judge(PlayerbotAI* botAI, SpellInfo const* info, Unit const* target)
+{
+    if (!LandsOnCaster(info))
+        return Verdict::Other;
+
+    Player* const bot = botAI->GetBot();
+    float enemyRadius = 0.0f;
+    float allyRadius = 0.0f;
+    float healRadius = 0.0f;
+    for (SpellEffectInfo const& effect : info->Effects)
+    {
+        if (!effect.IsEffect())
+            continue;
+
+        float const radius = effect.CalcRadius(bot);
+        bool ally = false;
+        for (SpellImplicitTargetInfo const* area : {&effect.TargetA, &effect.TargetB})
+        {
+            if (!area->IsArea())
+                continue;
+            if (area->GetCheckType() == TARGET_CHECK_ENEMY)
+                enemyRadius = std::max(enemyRadius, radius);
+            else
+                ally = true;
+        }
+        if (!ally)
+            continue;
+        allyRadius = std::max(allyRadius, radius);
+        if (effect.IsEffect(SPELL_EFFECT_HEAL) || effect.IsEffect(SPELL_EFFECT_HEAL_PCT) ||
+            effect.IsAura(SPELL_AURA_PERIODIC_HEAL))
+            healRadius = std::max(healRadius, radius);
+    }
+
+    // The core counts the size of a creature, not that of a player or its pet.
+    bool reaches = !target || target == bot;
+    uint32 hurt = 0;
+    if (!reaches)
+        reaches = CoaSelfAreaRules::Reaches(bot->GetExactDist(target),
+                                            target->IsControlledByPlayer() ? 0.0f : target->GetCombatReach(),
+                                            bot->IsFriendlyTo(target) ? allyRadius : enemyRadius);
+    if (!reaches && healRadius > 0.0f)
+        if (Group* const group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* const member = ref->GetSource())
+                    if (member->IsAlive() && member->IsInMap(bot) &&
+                        member->GetHealthPct() < sPlayerbotAIConfig.almostFullHealth &&
+                        CoaSelfAreaRules::Reaches(bot->GetExactDist(member), 0.0f, healRadius))
+                        ++hurt;
+    if (!CoaSelfAreaRules::WorthCasting(reaches, hurt))
+        return Verdict::TooFar;
+
+    return botAI->AoeWouldPullIdleCreature(info, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), target)
+               ? Verdict::WakesIdle
+               : Verdict::Fine;
 }
 
 std::vector<std::string> PlayerbotAI::dispel_whitelist = {
@@ -312,6 +466,42 @@ void PacketHandlingHelper::AddPacket(WorldPacket const& packet)
     }
 }
 
+// The core turned the bot away from a dungeon for its hourly limit, at the door or on a summons (both go through
+// MapMgr::PlayerCannotEnter, which sends the reason to the bot): it tells the players of its group, once per copy.
+static void CoaTellDungeonLimit(PlayerbotAI* botAI, WorldPacket const& packet)
+{
+    static_assert(CoaDungeonLimitRules::TOO_MANY_INSTANCES == TRANSFER_ABORT_TOO_MANY_INSTANCES);
+    static CoaDungeonLimitRules::Told told;
+
+    if (packet.size() < sizeof(uint32) + sizeof(uint8))
+        return;
+    WorldPacket p(packet);
+    p.rpos(0);
+    uint32 mapId;
+    uint8 reason;
+    p >> mapId >> reason;
+    Player* bot = botAI->GetBot();
+    if (reason != CoaDungeonLimitRules::TOO_MANY_INSTANCES || IsSelfBot(bot))
+        return;
+
+    std::vector<Player*> const players = botAI->GetRealPlayersInGroup();
+    if (players.empty())
+        return;
+    uint32 copy = 0;  // the one a player of the group is in
+    for (Player* player : players)
+        if (!copy && player->IsInWorld() && player->GetMapId() == mapId)
+            copy = player->GetInstanceId();
+    if (!told.Say(bot->GetGUID().GetRawValue(), mapId, copy, GameTime::GetGameTime().count()))
+        return;
+
+    std::string const text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
+        "coa_dungeon_limit", "I cannot come in: I have entered too many dungeons this hour.", {});
+    if (bot->GetGroup()->isRaidGroup())
+        botAI->SayToRaid(text);
+    else
+        botAI->SayToParty(text);
+}
+
 PlayerbotAI::PlayerbotAI()
     : PlayerbotAIBase(true),
       bot(nullptr),
@@ -399,6 +589,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         bot->GetSession()->isLogingOut() || bot->IsDuringRemoveFromWorld())
         return;
 
+    AiClock::Update const clock(getMSTime());  // the cached values of this update share one time
+
     if (coaTeamTimer > elapsed)
         coaTeamTimer -= elapsed;
     else
@@ -463,7 +655,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (currentSpell->getState() == SPELL_STATE_PREPARING)
         {
             // Allow external scripts to interrupt a cast in progress
-            if (spellInterruptRequested)
+            if (spellInterruptRequested || BlackrockCavernsShared::MustDropCast(bot, currentSpell))
             {
                 spellInterruptRequested = false;
                 bot->InterruptSpell(currentSpell->GetCurrentContainer());
@@ -660,6 +852,16 @@ void PlayerbotAI::UpdateAIGroupMaster()
             ResetStrategies();
         }
 
+    // A group of bots alone (the Dungeon Finder's, or its leader's by invitation) sets no strategy again when it forms.
+    if (coaAvoidAoeOwed)
+    {
+        coaAvoidAoeOwed = false;
+        if (sPlayerbotAIConfig.autoAvoidAoe)
+            for (BotState const state : {BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT})
+                if (!HasStrategy("avoid aoe", state))
+                    ChangeStrategy("+avoid aoe", state);
+    }
+
     // Bot in BG, but master no longer part of a group: release master
     // Exclude alt and addclass bots as they rely on current (real player) master, security-wise.
     if (bot->InBattleground() && sRandomPlayerbotMgr.IsRandomBot(bot) && master && !master->GetGroup())
@@ -783,7 +985,7 @@ void PlayerbotAI::RejoinLfgDungeon()
 }
 // A bot alive when its master released was told to wait there, and only reclaiming the corpse near it
 // brought it back to follow: bots dead by then, or a master raised by a spirit healer, a resurrection or a
-// GM, kept "stay" for good (ladiabale, Road to De Other Side, 24/10). The wait ends once the master lives.
+// GM, kept "stay" for good (player report, Road to De Other Side, 24/10). The wait ends once the master lives.
 void PlayerbotAI::ResumeFollowAfterMasterRevive()
 {
     if (!waitingForMasterRevive)
@@ -984,6 +1186,12 @@ void PlayerbotAI::HandleCommands()
 
         std::string const& command = it->GetCommand();
         if (command.empty())
+        {
+            it = chatCommands.erase(it);
+            continue;
+        }
+
+        if (it->GetType() != CHAT_MSG_WHISPER && CoaStatWeightsRules::IsCommand(command))
         {
             it = chatCommands.erase(it);
             continue;
@@ -1454,8 +1662,9 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         (filtered.size() > 3 && filtered.substr(0, 3) == "do "))
     {
         std::string const action = filtered.substr(filtered.find(" ") + 1);
-        // Same rule as the other HandleCommand: party chat goes through this one.
-        DoSpecificAction(action, Event(), type != CHAT_MSG_WHISPER);
+        // Same rule as the other HandleCommand: party chat goes through this one. The sender goes with the order, as
+        // there: "do join" read the group of an owner that was not given.
+        DoSpecificAction(action, Event("do", "", fromPlayer), type != CHAT_MSG_WHISPER);
     }
     else if (type != CHAT_MSG_WHISPER && filtered.size() > 6 && filtered.substr(0, 6) == "queue ")
     {
@@ -1703,6 +1912,27 @@ void PlayerbotAI::HearChat(WorldPacket const& packet)
     }
 }
 
+// 3.7.0: asked first for every packet sent, most of them (auras, moves, object updates) of no use to a bot. The two
+// opcode tables come from the registry; the list below is what HandleBotOutgoingPacket reads by itself: an opcode
+// added there is added here too (tests/coa_outgoing_opcodes.cpp compares them).
+bool PlayerbotAI::ReadsOutgoingOpcode(uint16 opcode)
+{
+    static auto const read = []
+    {
+        auto opcodes = std::make_unique<std::bitset<0x10000>>();
+        for (uint16 const own : {SMSG_QUESTGIVER_QUEST_DETAILS, SMSG_GROUP_INVITE, SMSG_TRADE_STATUS, SMSG_GROUP_DECLINE,
+                                 SMSG_SPELL_FAILURE, SMSG_SPELL_DELAYED, SMSG_EMOTE, SMSG_MESSAGECHAT,
+                                 SMSG_FORCE_MOVE_ROOT, SMSG_FORCE_MOVE_UNROOT, SMSG_MOVE_KNOCK_BACK, SMSG_DISMOUNT,
+                                 SMSG_TRANSFER_ABORTED})
+            opcodes->set(own);
+        for (std::size_t const outgoing : {std::size_t(1), std::size_t(2)})
+            for (auto const& handler : PacketHandlerRegistry()[outgoing])
+                opcodes->set(handler.first);
+        return opcodes;
+    }();
+    return read->test(opcode);
+}
+
 void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
 {
     if (packet.empty())
@@ -1719,6 +1949,9 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
     // long for an answer. Take it now; the meal can wait.
     if (packet.GetOpcode() == SMSG_GROUP_INVITE)
         SetNextCheckDelay(0);
+
+    if (packet.GetOpcode() == SMSG_TRANSFER_ABORTED)
+        CoaTellDungeonLimit(this, packet);
 
     // CoA Economy 3.4.2: a trade window's status is run at the next update, outside the engine's queue, where
     // "accept trade" lost its turn and expired (a random bot never opened a player's window). CoaRunTradeStatus.
@@ -1830,6 +2063,27 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             if (horizontalSpeed <= 0.1f)
                 horizontalSpeed = 0.11f;
             verticalSpeed = -verticalSpeed;
+
+            // A client stops at a ceiling; a bot's spline has no collision and went through it, up to the floor
+            // above. The rise is kept under the first model straight above the bot's head (static and dynamic trees).
+            if (verticalSpeed > 0.0f && bot->GetMap())
+            {
+                float const gravity = float(Movement::gravity);
+                float const x = bot->GetPositionX();
+                float const y = bot->GetPositionY();
+                float const headZ = bot->GetPositionZ() + bot->GetCollisionHeight();
+                float const topZ = headZ + CoaKnockbackCeiling::FreeRise(verticalSpeed, gravity);
+                float ceilingZ = topZ;
+                float hitX, hitY, hitZ;
+                MapCollisionData& collision = bot->GetMap()->GetMapCollisionData();
+                if (collision.GetStaticTree().GetObjectHitPos(x, y, headZ, x, y, topZ, hitX, hitY, hitZ, 0.0f))
+                    ceilingZ = std::min(ceilingZ, hitZ);
+                if (collision.GetDynamicTree().GetObjectHitPos(bot->GetPhaseMask(), x, y, headZ, x, y, topZ, hitX, hitY,
+                                                               hitZ, 0.0f))
+                    ceilingZ = std::min(ceilingZ, hitZ);
+                if (ceilingZ < topZ)
+                    verticalSpeed = CoaKnockbackCeiling::CappedVerticalSpeed(verticalSpeed, gravity, ceilingZ - headZ);
+            }
 
             bot->CastStop();
             bot->StopMoving();
@@ -2033,7 +2287,8 @@ void PlayerbotAI::ChangeEngineOnNonCombat()
 
 void PlayerbotAI::DoNextAction(bool min)
 {
-    if (!bot->IsInWorld() || bot->IsBeingTeleported() || (GetMaster() && GetMaster()->IsBeingTeleported()))
+    // Only a far teleport of the master holds its bots: Blink and the like are near ones.
+    if (!bot->IsInWorld() || bot->IsBeingTeleported() || (GetMaster() && GetMaster()->IsBeingTeleportedFar()))
     {
         SetNextCheckDelay(sPlayerbotAIConfig.globalCoolDown);
         return;
@@ -2303,7 +2558,7 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
 {
     static const std::vector<std::string> allInstanceStrategies =
     {
-        "aq20", "aq40", "blacktemple", "bwl", "coa-other-side", "coa-vaults", "fta-well", "gruulslair", "hyjal", "icc", "karazhan", "magtheridon", "moltencore", "naxx",
+        "aq20", "aq40", "blacktemple", "bwl", "coa-atalzul", "coa-blackrock-caverns", "coa-other-side", "coa-vaults", "fta-well", "gruulslair", "hyjal", "icc", "karazhan", "magtheridon", "moltencore", "naxx",
         "onyxia", "rs", "ssc", "sunwell", "tbc-ac", "tbc-mech", "tbc-mgt", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar",
         "vanilla-bfd", "vanilla-brd", "vanilla-brs", "vanilla-dm", "vanilla-mara", "vanilla-rfc", "vanilla-rfd", "vanilla-rfk",
         "vanilla-scholo", "vanilla-sfk", "vanilla-sm", "vanilla-st", "vanilla-strat", "vanilla-ulda", "vanilla-wc", "voa", "wotlk-an",
@@ -2501,6 +2756,16 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
         case 939:
             strategyName = "fta-well";  // Well of Eternity
             break;
+        case 890:
+            // Atal'zul, the Soulreaver (CoA world boss map)
+            if (sPlayerbotAIConfig.coaCombatAtalzulEnable)
+                strategyName = "coa-atalzul";
+            break;
+        case 645:
+            // Blackrock Caverns: nothing to add, nor to tell the master, with its options off.
+            if (sPlayerbotAIConfig.coaCombatBlackrockCavernsEnable || sPlayerbotAIConfig.coaCombatKillOrderEnable)
+                strategyName = "coa-blackrock-caverns";
+            break;
         default:
             break;
     }
@@ -2634,6 +2899,8 @@ void PlayerbotAI::ResetStrategies(bool /*load*/)
 
     for (uint8 i = 0; i < BOT_STATE_MAX; i++)
         engines[i]->Init();
+
+    coaAvoidAoeOwed = !bot->GetGroup() && !HasGameClientMaster();
 
     // if (load)
     //     PlayerbotRepository::instance().Load(this);
@@ -3019,13 +3286,60 @@ int32 PlayerbotAI::GetMeleeIndex(Player* player)
     return 0;
 }
 
+// Whether the spell hurts its target, itself or by a spell it triggers.
+static bool HurtsItsTarget(SpellInfo const* info, uint8 depth = 0)
+{
+    for (SpellEffectInfo const& effect : info->Effects)
+    {
+        switch (effect.Effect)
+        {
+            case SPELL_EFFECT_SCHOOL_DAMAGE:
+            case SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL:
+            case SPELL_EFFECT_WEAPON_PERCENT_DAMAGE:
+            case SPELL_EFFECT_WEAPON_DAMAGE:
+            case SPELL_EFFECT_NORMALIZED_WEAPON_DMG:
+            case SPELL_EFFECT_HEALTH_LEECH:
+            case SPELL_EFFECT_POWER_BURN:
+                return true;
+            default:
+                break;
+        }
+        if (effect.IsAura() && (effect.ApplyAuraName == SPELL_AURA_PERIODIC_DAMAGE ||
+                                effect.ApplyAuraName == SPELL_AURA_PERIODIC_DAMAGE_PERCENT ||
+                                effect.ApplyAuraName == SPELL_AURA_PERIODIC_LEECH))
+            return true;
+        bool const triggers = effect.Effect == SPELL_EFFECT_TRIGGER_SPELL ||
+                              effect.Effect == SPELL_EFFECT_TRIGGER_MISSILE ||
+                              effect.ApplyAuraName == SPELL_AURA_PERIODIC_TRIGGER_SPELL;
+        if (depth < 2 && triggers && effect.TriggerSpell && effect.TriggerSpell != info->Id)
+            if (SpellInfo const* triggered = sSpellMgr->GetSpellInfo(effect.TriggerSpell))
+                if (HurtsItsTarget(triggered, depth + 1))
+                    return true;
+    }
+    return false;
+}
+
 // Spell::Spell's m_canReflect rule, then the chance Unit::SpellHitResult rolls. Under half, the bot casts anyway: a
 // passive 10 % reflect must not stop it fighting. Before 2.5 nothing looked: in the Steamvault two bots started 100
-// casts on Kalithresh during his 6 s full reflect (ladiabale, 16/10).
+// casts on Kalithresh during his 6 s full reflect (player report, 16/10).
 bool PlayerbotAI::WouldBeReflected(Unit* caster, SpellInfo const* spellInfo, Unit* target)
 {
     if (!caster || !spellInfo || !target || target == caster || !caster->IsValidAttackTarget(target))
         return false;
+
+    // Manastorm, Reflecting: a dummy aura, the module throws the damage back itself. A dispel or a spell steal may take
+    // it off.
+    if (Player* player = caster->ToPlayer(); player && CoaManastormZones::InUse(player) &&
+        target->HasAura(CoaManastormReflectRule::AURA))
+    {
+        bool const stops = spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST) ||
+                           spellInfo->HasEffect(SPELL_EFFECT_ATTACK_ME) || spellInfo->HasAura(SPELL_AURA_MOD_TAUNT);
+        bool const dispels = spellInfo->HasEffect(SPELL_EFFECT_DISPEL) ||
+                             spellInfo->HasEffect(SPELL_EFFECT_STEAL_BENEFICIAL_BUFF);
+        bool const needed = CoaManastormReflectRule::Needed(stops, dispels, dispels && HurtsItsTarget(spellInfo));
+        if (CoaManastormReflectRule::HoldsFire(IsTank(player), needed, player->GetHealthPct()))
+            return true;
+    }
 
     if (!target->HasAuraType(SPELL_AURA_REFLECT_SPELLS) && !target->HasAuraType(SPELL_AURA_REFLECT_SPELLS_SCHOOL))
         return false;
@@ -3063,6 +3377,21 @@ bool PlayerbotAI::WouldBeReflected(Unit* caster, SpellInfo const* spellInfo, Uni
     };
 
     return reflected(spellInfo, 0);
+}
+
+bool PlayerbotAI::WouldBeCountered(Player* caster, SpellInfo const* spellInfo, Unit* target)
+{
+    if (!sPlayerbotAIConfig.coaCombatCounterHoldEnable || !caster || !spellInfo || !target || !target->IsCreature() ||
+        !caster->GetMap()->IsDungeon())
+        return false;
+
+    CoaCounterRule::Row const* row = CoaCounterRule::Find(caster->GetMapId(), target->GetEntry(),
+                                                          static_cast<uint8>(caster->GetMap()->GetDifficulty()));
+    if (!row || !CoaCounterRule::Holds(spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MELEE, IsTank(caster),
+                                       target->HasAura(row->aura)))
+        return false;
+    CoaBossMoves::Sign(caster, "holds its melee specials");
+    return true;
 }
 
 bool PlayerbotAI::IsTank(Player* player, bool bySpec)
@@ -3235,7 +3564,7 @@ ObjectGuid PlayerbotAI::GetMainTankGuid(Group* group)
     for (Group::member_citerator itr = slots.begin(); itr != slots.end(); ++itr)
     {
         // A main tank set by the raid frame but dead stayed main tank: nobody took Maulgar after she died and he
-        // roamed 2:50, his Arcing Smash on the damage dealers (ladiabale, Gruul 2.5). The next living tank takes over.
+        // roamed 2:50, his Arcing Smash on the damage dealers (report, Gruul 2.5). The next living tank takes over.
         if (itr->flags & MEMBER_FLAG_MAINTANK)
         {
             Player* flagged = ObjectAccessor::FindPlayer(itr->guid);
@@ -3674,7 +4003,21 @@ bool PlayerbotAI::SayToGuild(std::string const& msg)
             {
                 return false;
             }
-            guild->BroadcastToGuild(bot->GetSession(), false, msg.c_str(), LANG_UNIVERSAL);
+            // As Guild::BroadcastToGuild, but not to the bots without a client that would drop the line in HearChat:
+            // with the older chat off, a bot only answers its own master.
+            WorldPacket data;
+            ChatHandler::BuildChatPacket(data, CHAT_MSG_GUILD, LANG_UNIVERSAL, bot, nullptr, msg);
+            bool const botsListen = CoaLive::LegacyChatOn();
+            auto deliver = [&](Player* member)
+            {
+                PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
+                if (!CoaChat::HearsBotGuildLine(member->GetSession()->IsHeadless(), memberAI != nullptr, botsListen,
+                                                memberAI && memberAI->GetMaster() == bot))
+                    return;
+                if (guild->HasRankRight(member, GR_RIGHT_GCHATLISTEN) && !member->GetSocial()->HasIgnore(bot->GetGUID()))
+                    member->SendDirectMessage(&data);
+            };
+            guild->BroadcastWorker(deliver);
             LogChat("says in guild", msg);
             return true;
         }
@@ -4368,9 +4711,15 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     // Area spells land around the bot unless they are aimed at a unit or a spot (then around the target).
     // Don't pull creatures that aren't fighting yet with them: a tank's Thunder Clap pulled the Ring of Law
     // spectators in Blackrock Depths, and the group's area spells kept pulling more.
+    // AiPlayerbot.CoaCombat.SelfAreaSpells.Enable: one of range "Self Only" lands around the bot all the same.
+    CoaSelfArea::Verdict const selfArea = CoaSelfArea::Judge(this, spellInfo, target);
+    if (selfArea == CoaSelfArea::Verdict::TooFar || selfArea == CoaSelfArea::Verdict::WakesIdle)
+        return false;
+
     Unit* aoeCenter =
         (spellInfo->GetExplicitTargetMask() & (TARGET_FLAG_DEST_LOCATION | TARGET_FLAG_UNIT_MASK)) ? target : bot;
-    if (AoeWouldPullIdleCreature(spellInfo, aoeCenter->GetPositionX(), aoeCenter->GetPositionY(),
+    if (selfArea == CoaSelfArea::Verdict::Other &&
+        AoeWouldPullIdleCreature(spellInfo, aoeCenter->GetPositionX(), aoeCenter->GetPositionY(),
                                  aoeCenter->GetPositionZ(), target))
     {
         if (!sPlayerbotAIConfig.logInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
@@ -4396,7 +4745,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
 
     // CoA: no cast bar while standing in an enemy ground effect the bot can step out of: "avoid aoe" goes first.
-    // Healers stood in raid ground effects to cast slow heals (Yeh, 21/10).
+    // Healers stood in raid ground effects to cast slow heals (player report, 21/10).
     if (CastingTime && sPlayerbotAIConfig.autoAvoidAoe && bot->GetGroup())
         if (Aura* ground = GetAiObjectContext()->GetValue<Aura*>("area debuff")->Get())
             if (ground->GetType() == DYNOBJ_AURA_TYPE && !ground->IsRemoved())
@@ -4421,7 +4770,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
             // Otherwise, allow Deep Freeze even if immune
         }
 
-        if (WouldBeReflected(bot, spellInfo, target))
+        if (WouldBeReflected(bot, spellInfo, target) || WouldBeCountered(bot, spellInfo, target))
             return false;
 
         if (bot != target && ServerFacade::instance().GetDistance2d(bot, target) > sPlayerbotAIConfig.sightDistance)
@@ -4661,7 +5010,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (!spellInfo)
         return false;
 
-    if (WouldBeReflected(bot, spellInfo, target))
+    if (WouldBeReflected(bot, spellInfo, target) || WouldBeCountered(bot, spellInfo, target))
         return false;
 
     Pet* pet = bot->GetPet();
@@ -4778,6 +5127,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         // WorldLocation aoe = aiObjectContext->GetValue<WorldLocation>("aoe position")->Get();
         // targets.SetDst(aoe);
         targets.SetDst(*target);
+    }
+    else if (CoaSelfArea::LandsOnCaster(spellInfo))
+    {
+        // Given the target, the core would lay the area around it, however far: "Self Only" has no range check.
+        targets.SetDst(*bot);
     }
     else if (spellInfo->Targets & TARGET_FLAG_SOURCE_LOCATION)
     {
@@ -5438,7 +5792,8 @@ bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType)
         if (!isPositiveSpell && !isFriend)
             continue;
 
-        if (canDispel(spellInfo, dispelType))
+        // On an enemy the same call looks for a buff to purge: the hold is for the harmful auras of a friend.
+        if (canDispel(spellInfo, dispelType) && !(isFriend && CoaDispelHold::Keeps(target, spellInfo->Id)))
             return true;
     }
 
@@ -5746,6 +6101,10 @@ bool PlayerbotAI::AllowActive(ActivityType activityType)
     if (bot->InBattlegroundQueue())
         return true;
 
+    // captain of an arena team of bots: awake between its matches, alive and out of combat for the next
+    if (coaArenaCaptain)
+        return true;
+
     // a dungeon finder proposal is pending: the bot must answer before it expires
     if (sLFGMgr->GetState(bot->GetGUID()) == lfg::LFG_STATE_PROPOSAL)
         return true;
@@ -5919,7 +6278,7 @@ bool PlayerbotAI::AllowActivity(ActivityType activityType, bool checkNow)
     // 4500ms base + 0–499ms per-bot offset = 4500–4999ms, capping at just under 5 seconds
     uint32 offset = bot->GetGUID().GetCounter() % 500;
 
-    if (!checkNow && getMSTime() < (allowActiveCheckTimer[activityIndex] + 4500 + offset))
+    if (!checkNow && getMSTimeDiff(allowActiveCheckTimer[activityIndex], getMSTime()) < 4500 + offset)
         return allowActive[activityIndex];
 
     const bool allowed = AllowActive(activityType);

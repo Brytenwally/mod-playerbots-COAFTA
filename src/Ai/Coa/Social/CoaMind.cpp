@@ -160,7 +160,10 @@ struct Stats
 std::mutex stateLock;
 Conf conf;
 bool memoryReady = false;
-bool memoryLoaded = false;  // read at the first update with CoaMind on (no table check while off)
+bool memoryLoaded = false;  // read at the first update with CoaMind on, or with the moments on (MomentsOn)
+
+// The moments lived together (AiPlayerbot.CoaMind.Events) are kept and told by the bank with the model off too (3.7).
+bool MomentsOn() { return sPlayerbotAIConfig.coaMindEvents && sPlayerbotAIConfig.coaLiveEnable; }
 std::unordered_map<uint64, Memory> memories;
 std::unordered_map<uint64, Talk> talks;
 // The last spontaneous lines (AltChatter, RaidChatter) said to each player's group, under stateLock: a new one close
@@ -856,6 +859,13 @@ size_t Forget(uint32 player, uint32 bot)
             uint32 const b = uint32(it->first >> 32), p = uint32(it->first & 0xFFFFFFFF);
             it = p == player && (!bot || b == bot) ? talks.erase(it) : std::next(it);
         }
+        // A summary on its way (the talk just over) would write the memory again: its answer is dropped (3.7).
+        for (auto it = asks.begin(); it != asks.end();)
+        {
+            uint32 const b = uint32(it->second.pair >> 32), p = uint32(it->second.pair & 0xFFFFFFFF);
+            bool const drop = it->second.kind == Kind::Condense && p == player && (!bot || b == bot);
+            it = drop ? asks.erase(it) : std::next(it);
+        }
         // The language orders: all of the player's, whatever bot is told (defect 23, ForgetOrders).
         ForgetOrders(pairOrders, playerOrders, pairHomes, playerHomes, player);
         // And the player's last language: a later order's home is the lines after "forget me" (3.4.2-b).
@@ -973,6 +983,22 @@ Sheet SheetOf(Player* bot, Player* player, bool fr)
         s.subzone = AreaName(bot->GetAreaId(), loc);
     Map* map = bot->GetMap();
     bool const instance = map && map->Instanceable();
+    // The dungeon by its name (19/12: "in a dungeon" only, and a Shadowfang Keep bot said Sunken Temple).
+    if (map && map->IsDungeon())
+        if (MapEntry const* entry = sMapStore.LookupEntry(map->GetId()))
+            s.dungeon = Local(entry->name, loc);
+    // The weapons it really wears, by name (19/12: a staff it did not hold).
+    for (uint8 slot : {EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND, EQUIPMENT_SLOT_RANGED})
+        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            if (ItemTemplate const* proto = item->GetTemplate();
+                proto && (proto->Class == ITEM_CLASS_WEAPON || proto->InventoryType == INVTYPE_SHIELD))
+            {
+                std::string name = proto->Name1;
+                if (ItemLocale const* il = sObjectMgr->GetItemLocale(proto->ItemId))
+                    ObjectMgr::GetLocaleString(il->Name, loc, name);
+                if (!name.empty())
+                    s.weapons.push_back(name);
+            }
     if (bot->IsInCombat())
         s.doing = fr ? "en plein combat" : "in a fight";
     else if (CoaLive::IsFishing(bot))
@@ -985,7 +1011,8 @@ Sheet SheetOf(Player* bot, Player* player, bool fr)
                                        : (fr ? "sur un champ de bataille, en JcJ contre l'autre faction"
                                              : "in a battleground, PvP against the other faction");
     else if (map && map->IsDungeon())
-        s.doing = fr ? "dans un donjon" : "in a dungeon";
+        s.doing = s.dungeon.empty() ? (fr ? "dans un donjon" : "in a dungeon")
+                                    : (fr ? "dans le donjon " : "in the dungeon ") + s.dungeon;
     else if (Group* group = botGroup)
     {
         Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
@@ -1070,6 +1097,10 @@ uint64 Push(Kind kind, uint64 pair, Player* bot, Player* player, std::string con
         // A load reads the model from disk into the player's GPU: often more than the chat deadline with the game
         // running. Cut at TimeoutMs, Ollama dropped it and every later line met a cold model again (test of 29/11).
         job.timeoutMs = kind == Kind::Load ? std::max<uint32>(conf.timeoutMs, LOAD_TIMEOUT_MS) : conf.timeoutMs;
+        // TimeoutMs counts the wait in the queue too (3.7): a player's line then gets the bank's answer, a greeting or an
+        // alt's own line is dropped.
+        if (kind == Kind::Chat || kind == Kind::Greet || kind == Kind::Chatter)
+            job.totalMs = conf.timeoutMs;
         Ask& ask = asks[job.token];
         ask.kind = kind;
         ask.pair = pair;
@@ -1144,8 +1175,10 @@ CoaLive::MindGreet OnMindGreet(Player* bot, Player* player)
         std::lock_guard<std::mutex> guard(stateLock);
         c = conf;
         auto it = memories.find(pair);
-        if (!c.enable || it == memories.end() || !Known(it->second, now, c.memoryDays))
+        if ((!c.enable && !MomentsOn()) || it == memories.end() || !Known(it->second, now, c.memoryDays))
             return CoaLive::MindGreet::None;
+        if (!c.enable)
+            return CoaLive::MindGreet::Bank;  // no model: the bank greets someone it lived a moment with
         auto t = talks.find(pair);
         if (t != talks.end() && NowMs() - t->second.lastMs < uint64(c.endMinutes) * 60000)
             return CoaLive::MindGreet::None;  // they are talking already
@@ -1215,10 +1248,30 @@ bool OnMindLine(Player* from, Player* to, std::string const& msg, std::string co
         std::lock_guard<std::mutex> guard(stateLock);
         c = conf;
     }
-    if (!c.enable)
-        return false;
     // "speak english": stored before any other check (a line the bank answers, or heard by the group, still orders).
     int const order = intent == "forget" ? -1 : LanguageOrder(Lowered(msg));
+    // IA MIND+ off: only a German or Spanish order and its lifting, answered by the code below; never the model.
+    if (!c.enable)
+    {
+        // "forget me": the moments are kept with the model off too, so they go too.
+        if (intent == "forget" && MomentsOn())
+        {
+            Forget(from->GetGUID().GetCounter(), to->GetGUID().GetCounter());
+            int const said = SureLanguage(msg, sPlayerbotAIConfig.botTextLocale);
+            LanguageInfo const* const li = LanguageOf(said >= 0 ? said : DefaultLang(from));
+            CoaLive::MindSay(to, from, li ? li->forgetAck : "ok, forgotten", TEXT_EMOTE_NOD, ch);
+            LOG_INFO("playerbots.coa", "CoaMind: {} forgets {} (asked by whisper, model off)", to->GetName(), from->GetName());
+            return true;
+        }
+        uint32 const playerKey = from->GetGUID().GetCounter();
+        int ordered;
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            ordered = OrderedLocked(PairOf(to->GetGUID().GetCounter(), playerKey), playerKey);
+        }
+        if (!TakenWithModelOff(order, intent != "forget" && LanguageFree(Lowered(msg)), ordered))
+            return false;
+    }
     if (order >= 0)
     {
         uint32 const playerKey = from->GetGUID().GetCounter(), botKey = to->GetGUID().GetCounter();
@@ -1296,7 +1349,7 @@ bool OnMindLine(Player* from, Player* to, std::string const& msg, std::string co
     // English prompts and a line of the sheet (ReplyInLine).
     int lang;
     {
-        int const said = LineLanguage(msg);
+        int const said = SureLanguage(msg, sPlayerbotAIConfig.botTextLocale);  // "hi" on a German server: German
         std::lock_guard<std::mutex> guard(stateLock);
         auto t = talks.find(pair);
         int const talkLang = t != talks.end() && !t->second.history.empty() ? t->second.lang : -1;
@@ -1494,11 +1547,11 @@ void OnChat(Ask const& ask, Done const& d, Conf const& c)
     std::string why, raw;
     Reply r;
     if (d.status != 200)
-        why = d.error == "timeout" ? "timeout" : "http";
+        why = d.error == "timeout" || d.error == "late" ? d.error : "http";
     // Not a slow model but no Ollama at all (refused, unreachable, no such model): the bank takes every line now.
-    if (d.status == 404 || (d.status == 0 && d.error != "timeout" && d.error != "cancelled"))
+    if (d.status == 404 || (d.status == 0 && d.error != "timeout" && d.error != "late" && d.error != "cancelled"))
         SetReachable(false, d.error.empty() ? "http " + std::to_string(d.status) : d.error);
-    else
+    else if (d.status == 200)  // a timeout or an HTTP 500 keeps its own reason, never "filter" (3.7)
     {
         raw = Content(d.body);
         r = Clean(raw);
@@ -1701,13 +1754,13 @@ void OnChat(Ask const& ask, Done const& d, Conf const& c)
             if (t != talks.end())
                 bankLocale = LocaleOfLanguage(t->second.lang);
         }
-        // A Spanish talk: the bank has no Spanish lines, so a short Spanish line for a hello, a how are you...,
-        // else silence, never an English "yeah?" (3.4.2-b, a test of 02/12).
-        if (bankLocale == LocaleOfLanguage(LANG_ES))
+        // A Spanish or German talk: the bank has no lines in it, so a short line for a hello, a how are you...,
+        // else silence, never an English "yeah?" (3.4.2-b, a test of 02/12; German 3.6.1).
+        if (int const own = LanguageOfLocale(bankLocale); ModelOnlyLanguage(own))
         {
-            std::string const es = SpanishFallback(ask.intent, uint32(NowMs() / 3));
+            std::string const es = ModelOnlyFallback(own, ask.intent, uint32(NowMs() / 3));
             if (es.empty() || !CoaLive::MindSay(bot, player, es, 0, ask.ch))
-                LOG_INFO("playerbots.coa", "CoaMind: {} -> {}: no Spanish answer ({} {})", bot->GetName(),
+                LOG_INFO("playerbots.coa", "CoaMind: {} -> {}: no coded answer ({} {})", bot->GetName(),
                          player->GetName(), why.empty() ? "the say refused it" : why,
                          why == "filter" ? r.reason : d.error);
             return;
@@ -1770,13 +1823,13 @@ void OnMindEvent(uint32 botGuid, uint32 playerGuid, std::string const& key, std:
     uint64 const pair = PairOf(botGuid, playerGuid);
     {
         std::lock_guard<std::mutex> guard(stateLock);
-        if (!conf.enable)
+        if (!conf.enable && !MomentsOn())
             return;
         auto it = memories.find(pair);
         Memory const old = it != memories.end() && !Expired(it->second, Now(), conf.memoryDays) ? it->second : Memory();
         noted = Note(old, key, detail, Now());
-        if (noted.events == old.events)
-            return;  // an unknown key, or an empty or banned detail
+        if (noted.events == old.events && noted.last == old.last)
+            return;  // an unknown key, or an empty or banned detail; the same moment again only moves its date
         memories[pair] = noted;
     }
     SaveMemory(pair, noted);
@@ -2348,12 +2401,26 @@ void Update()
             (*it)->Stop(), it = retired.erase(it);  // the workers have ended: joined at once
         else
             ++it;
-    if (!c.enable)
+    if (!c.enable && !MomentsOn())
         return;
     if (!memoryLoaded)
     {
         memoryLoaded = true;
         LoadMemories();
+    }
+    if (!c.enable)
+    {
+        // The moments kept with the model off expire too.
+        uint64 const now = NowMs();
+        uint64 purge = now + 1;
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            if (now >= nextPurgeMs)
+                purge = nextPurgeMs, nextPurgeMs = now + 3600000;
+        }
+        if (purge && now >= purge)
+            Purge(c);
+        return;
     }
     LegendsTick(c, NowMs());
     AltRpTick(c, NowMs());
@@ -2527,6 +2594,13 @@ public:
             return LocaleOfLanguage(OrderedLocked(PairOf(bot, player), player));
         });
         CoaLive::RegisterMindGreeter(&OnMindGreet);
+        CoaLive::RegisterMindMomentSource([](uint32 bot, uint32 player, std::string& key, std::string& detail)
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            auto const it = memories.find(PairOf(bot, player));
+            return it != memories.end() && !Expired(it->second, Now(), conf.memoryDays) &&
+                   MomentToRecall(it->second, urand(0, 9999), key, detail);
+        });
         CoaLive::RegisterMindReady(&MindReady);
     }
 

@@ -7,6 +7,7 @@
 #include "CoaSpecialization.h"
 #include "CoaBotPool.h"
 #include "CoaFinderLevelRules.h"
+#include "CoaGuildRecruitRules.h"
 #include "CoaMainTankRules.h"
 #include "CoaLfgChatRules.h"
 #include "CoaTalentBuildRules.h"
@@ -1139,6 +1140,14 @@ Player* FindCoaRecruit(Player* master, CoaRole role, uint8 classId, std::set<Obj
         bool const fits = FitsRole(bot, role, hard);
         if (!fits && !ClassCanPlay(bot->getClass(), role, hard))
             continue;
+
+        // A bot of a player's guild is not changed to join: another one is picked instead.
+        if (bot->GetGuildId() &&
+            !CoaGuildRecruitRules::MayTake(true, fits, CoaRecruitNeedsRebuild(
+                master, bot, CoaGuildRecruitRules::LevelRange(levelTolerance))) &&
+            PlayerbotFactory::IsGuildKeptBot(bot))
+            continue;
+
         bool const sameMap = bot->GetMap() == master->GetMap();
         float const distance = sameMap ? master->GetDistance(bot) : 0.0f;
         // A bot close to the master's level needs no rebuild below, and keeps its own gear.
@@ -1200,6 +1209,18 @@ void CoaRestoreAncestralCombat(Player* bot)
 bool PrepareCoaRecruit(Player* master, Player* chosen, CoaRole role, bool chosenFits, uint32 levelTolerance,
                        std::string& message)
 {
+    // Recruiting never changes a bot of a player's guild (FindCoaRecruit leaves out one that would be): checked before
+    // anything below touches it.
+    bool const guildProtected = PlayerbotFactory::IsGuildKeptBot(chosen);
+    if (guildProtected)
+    {
+        levelTolerance = CoaGuildRecruitRules::LevelRange(levelTolerance);
+        if (!CoaGuildRecruitRules::MayTake(true, chosenFits, CoaRecruitNeedsRebuild(master, chosen, levelTolerance)))
+        {
+            message = chosen->GetName() + " is of a player's guild and keeps its level and specialization.";
+            return false;
+        }
+    }
     // At the master's level, down as well as up. CoA scales every creature to the highest level
     // player in its sight, so a level 42 tank beside a level 22 player turns every pull into a
     // skull. The bot is rebuilt the way a random bot is - gear, talents and spells of that level -
@@ -1300,7 +1321,7 @@ bool PrepareCoaRecruit(Player* master, Player* chosen, CoaRole role, bool chosen
         if (PlayerbotFactory::MayGearItself(chosen))
             PlayerbotFactory(chosen, chosen->GetLevel()).InitEquipment(false);
     }
-    else if (CoaSpecNeedsShootingWeapon(chosen) && PlayerbotFactory::MayGearItself(chosen))
+    else if (!guildProtected && CoaSpecNeedsShootingWeapon(chosen) && PlayerbotFactory::MayGearItself(chosen))
     {
         // A bot geared before the rule still holds a wand or an idol and cannot fire its shots.
         Item const* ranged = chosen->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
@@ -1486,10 +1507,13 @@ void CoaPrepareInvitedBot(Player* master, Player* bot, std::string& message)
         return;
     uint32 const maxLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
     using CoaFinderLevelRules::Invited;
-    Invited const what = CoaFinderLevelRules::ForInvite(
+    Invited what = CoaFinderLevelRules::ForInvite(
         CoaFinderLevelRules::BlocksFinder(master->GetLevel(), bot->GetLevel(), maxLevel), sRandomPlayerbotMgr.IsRandomBot(bot),
         CoaRecruitKeepsLevel(master, bot));
     uint32 const wasLevel = bot->GetLevel();
+    // KeepRealGuildBots. FTA: such a bot declines upstream; here every bot of the faction joins.
+    if (what == Invited::Rebuild && PlayerbotFactory::IsGuildKeptBot(bot))
+        what = Invited::Keep;
     message = CoaFinderLevelRules::Text(what, bot->GetName(), wasLevel, master->GetLevel(), maxLevel, CoaKeptLevelMode());
     if (what != Invited::Rebuild)
         return;
@@ -1982,7 +2006,7 @@ bool RecruitCoaRaid(Player* master, uint32 size, uint32 tanks, uint32 heals, std
 
     // The raid panel counts tanks and healers from the group roles, and one tank carries the main tank flag: without
     // it, the first living tank in member order (newest first) was main tank, another one from one fight to the next
-    // (the off-tank's ogre went to Maulgar, ladiabale, Gruul 2.4). A dead main tank hands over to the next living tank
+    // (the off-tank's ogre went to Maulgar, report, Gruul 2.4). A dead main tank hands over to the next living tank
     // (PlayerbotAI::GetMainTankGuid); a main tank that is no longer a tank hands the flag over (CoaSyncMainTankFlag).
     CoaSyncMainTankFlag(group, true);
     // Recruits that did not reach the player (a teleport refused or never finished) are brought again 5 and 15
@@ -2102,6 +2126,9 @@ std::vector<CoaLfgAsk> Asked(CoaLfgSettings const& settings, std::string const& 
 {
     return CoaLfgAsks(CoaParseLfgRequest(message), settings.requireBotWord);
 }
+
+// The mark before the offer of a bot of the player's guild: the tabard icon of the gossip windows, then a space.
+constexpr char const* CoaLfgGuildMark = "|TInterface\\GossipFrame\\TabardGossipIcon:14:14|t ";
 
 std::string OfferText(Player* bot, CoaRole role)
 {
@@ -2265,7 +2292,16 @@ void CoaLfgHeard(Player* player, std::string const& message, Channel* channel)
         for (uint32 attempt = 0; offered < count && attempt < count * 4; ++attempt)
         {
             bool fits = false;
-            Player* bot = FindCoaRecruit(player, role, classId, skip, fits, settings.levelRange);
+            // "Play with your guild", on Squid World and in self-found mode (where a bot keeps its level,
+            // CoaRecruitKeepsLevels): a bot of the player's guild able to play the role comes first, as in the guild
+            // activities of the addon (RecruitCoaRaid's preferGuildId); the other bots only once the guild has none
+            // left. Elsewhere, and for a player without a guild, the search is the one of 3.6.0: a guild bot far
+            // from the player's level would be rebuilt at it.
+            Player* bot = nullptr;
+            if (uint32 const guildId = CoaRecruitKeepsLevels(player) ? player->GetGuildId() : 0)
+                bot = FindCoaRecruit(player, role, classId, skip, fits, settings.levelRange, guildId);
+            if (!bot)
+                bot = FindCoaRecruit(player, role, classId, skip, fits, settings.levelRange);
             if (!bot)
                 break;
             skip.insert(bot->GetGUID());
@@ -2284,7 +2320,13 @@ void CoaLfgHeard(Player* player, std::string const& message, Channel* channel)
             }
             classes.insert(bot->getClass());
             ++offered;
-            bot->Whisper(OfferText(bot, role), LANG_UNIVERSAL, player);
+            // A bot of the player's guild says so with the guild's tabard icon before its offer, on every realm (it
+            // only informs: the guild comes first in the search on Squid World and in self-found mode only). The addon
+            // SquidBots Lite reads the same icon to draw its "G" on the offer.
+            std::string offerText = OfferText(bot, role);
+            if (player->GetGuildId() && bot->GetGuildId() == player->GetGuildId())
+                offerText = CoaLfgGuildMark + offerText;
+            bot->Whisper(offerText, LANG_UNIVERSAL, player);
             LOG_INFO("playerbots", "coa lfg: {} offered to {} as {} (class {}, level {}{})", bot->GetName(),
                      player->GetName(), RoleName(role), bot->getClass(), bot->GetLevel(),
                      classId ? ", class asked" : "");

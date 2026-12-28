@@ -8,16 +8,18 @@
 #define PLAYERBOTS_ZGHELPERS_H
 
 #include "Define.h"
+#include "HakkarAddRule.h"
+#include "JindoTotemRule.h"
 
 #include <cmath>
 
 class DynamicObject;
 class Player;
+class PlayerbotAI;
+class Unit;
 
 namespace ZulGurubHelpers
 {
-constexpr uint32 ZG_MAP_ID = 309;
-
 enum class ZulGurubSpells : uint32
 {
     // Hakkar
@@ -86,10 +88,25 @@ constexpr uint32 SPELL_COA_MENACING_GAZE = 2118423;
 // HK1: the Heart of Hakkar the CoA script summons during Blood Siphon (boss_hakkar_coa.cpp), not 9780022.
 constexpr uint32 NPC_COA_HEART_OF_HAKKAR_SCRIPT = 92005;
 
-// TK1 / JD1: the adds that die first.
-constexpr uint32 NPC_BRAIN_WASH_TOTEM = 15112;
-constexpr uint32 NPC_POWERFUL_HEALING_WARD = 14987;
-constexpr uint32 NPC_SHADE_OF_JINDO = 14986;
+// JD2: the bot goes for one of Jin'do's totems, or cursed for a Shade, however far from the main tank.
+bool GoesForJindoTotem(Player* bot, Unit const* target);
+constexpr uint32 NPC_JINDO_THE_HEXXER = 11380;
+// JD4: what this damage dealer takes before the skull: a Shade while it is cursed, else, in a raid held by a bot main
+// tank, the totem it sees; or nullptr.
+Unit* JindoTargetBeforeMark(PlayerbotAI* botAI, Player* bot);
+// JD5: what this damage dealer walks to out of its sight, 15 s at most, or nullptr: a Shade while it is cursed and sees
+// none, else, in such a raid, a totem (WalksToTotem).
+Unit* HiddenJindoTarget(PlayerbotAI* botAI, Player* bot);
+// JD3: the totem this damage dealer takes by itself without a skull, or nullptr.
+Unit* UnmarkedJindoTotem(PlayerbotAI* botAI, Player* bot);
+// HK3: the Heart of Hakkar, then the Son of Hakkar, this damage dealer takes by itself without a skull, or nullptr.
+Unit* UnmarkedHakkarAdd(PlayerbotAI* botAI, Player* bot);
+
+// HK4: whether the raid kills the Son of Hakkar now or keeps it for the next Blood Siphon.
+SonsTurn HakkarSonsTurn(PlayerbotAI* botAI, Player* bot);
+
+// JD6: for how long the bot has carried the damage of Delusions of Jin'do, 0 without it.
+uint32 JindoCurseMs(Player* bot);
 
 // EM1: Gri'lek's Pursuit (2118801) on his prey; he walks at half speed, so the prey keeps away.
 constexpr uint32 SPELL_GRILEK_PURSUIT = 2118801;

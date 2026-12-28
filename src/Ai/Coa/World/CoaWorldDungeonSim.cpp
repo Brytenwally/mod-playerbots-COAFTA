@@ -29,12 +29,15 @@
 #include "CoaWorldBots.h"
 #include "CoaWorldDungeonSimRules.h"
 #include "CoaWorldItemOrigin.h"
+#include "CoaWorldSimExclude.h"
+#include "CoaWorldSimGuildRules.h"
 #include "CoaWorldState.h"
 #include "CoaWorldStateRules.h"
 
 #include "Chat.h"
 #include "ChatCommand.h"
 #include "Config.h"
+#include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "Formulas.h"
 #include "Item.h"
@@ -52,6 +55,7 @@
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
+#include "Timer.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -59,6 +63,7 @@
 #include <deque>
 #include <random>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using namespace Acore::ChatCommands;
@@ -103,6 +108,7 @@ namespace
     struct Settings
     {
         bool enabled = false;
+        uint32 maxLevel = 0;          // no dungeon for levels above it (0: all)
         uint32 groupsPerFaction = 0;  // 0: one a side for every 250 bots online
         uint32 factionIntervalSeconds = 600;
         uint32 botCooldownMinutes = 120;
@@ -112,7 +118,10 @@ namespace
         uint32 xpPct = 100;
         bool announce = true;
         uint32 heroicMinItemLevel = 52;  // a group of level 60 this well geared goes heroic (0: never)
-        uint32 mythicMinItemLevel = 61;  // and mythic from here (0: never)
+        uint32 mythicMinItemLevel = 58;  // and mythic when the group's mean is here (0: never)
+        uint32 level60RunsPerDay = 3;    // runs a day wanted for each level 60 (0: only GroupsPerFaction)
+        uint32 maxBossesPerRun = 12;     // a big dungeon: 4 to this many bosses killed (0: all of them)
+        uint32 level60AwayPct = 12;      // at most this share of a side's level 60 online away in a dungeon at once
         bool reputation = true;          // the bosses' reputation on kill, as a real run gives it
     };
 
@@ -170,9 +179,22 @@ namespace
     };
 
     // Runs a side may have going at once: the configured count, or with 0 one for every 250 bots online.
+    // The realm's day (local midnight), the same across a restart (CoaWorldState::TodaySince starts at the start).
+    int64 SimDay(time_t now) { return int64(Acore::Time::GetLocalHourTimestamp(now, 0, false)) / DAY; }
+
     uint32 GroupsWanted()
     {
         return CoaWorldDungeonSimRules::GroupsPerFaction(settings.groupsPerFaction, CoaWorld::OnlineRandomBots());
+    }
+
+    // Level 60 groups a side runs at once for Level60RunsPerDay (CoaWorldDungeonSimRules::Level60Groups).
+    uint32 Level60GroupsWanted(TeamId team)
+    {
+        uint32 level60 = 0;
+        for (auto const& [guid, bot] : RandomBots())
+            if (bot && bot->IsInWorld() && bot->GetTeamId() == team && bot->GetLevel() >= SIM_TIER_LEVEL)
+                ++level60;
+        return Level60Groups(level60, settings.level60RunsPerDay, settings.level60AwayPct);
     }
 
     struct Run
@@ -243,6 +265,8 @@ namespace
             if (_checkTimer < CHECK_MS)
                 return;
             _checkTimer = 0;
+            if (!_dailyLoaded)
+                LoadDaily();
 
             time_t now = time(nullptr);
             for (auto itr = _runs.begin(); itr != _runs.end();)
@@ -256,10 +280,21 @@ namespace
             if (!settings.enabled || HumansQueued())
                 return;
 
+            uint32 const groups = GroupsWanted();
             for (TeamId team : { TEAM_ALLIANCE, TEAM_HORDE })
-                if (RunsOf(team) < GroupsWanted() && now >= _nextStart[team])
+            {
+                if (now < _nextStart[team])
+                    continue;
+                if (RunsOf(team) < groups)
+                {
                     if (TryStart(team, nullptr, now))
                         _nextStart[team] = now + settings.factionIntervalSeconds;
+                }
+                // Beyond GroupsPerFaction, level 60 runs only, until the side's level 60 runs (those of
+                // GroupsPerFaction included) give its level 60 their runs a day.
+                else if (RunsOf(team, true) < Level60GroupsWanted(team) && TryStart(team, nullptr, now, true))
+                    _nextStart[team] = now + std::min<uint32>(settings.factionIntervalSeconds, LEVEL60_START_SECONDS);
+            }
         }
 
         // GM start: one run for that side now, at that dungeon if given.
@@ -295,11 +330,11 @@ namespace
         }
 
     private:
-        uint32 RunsOf(TeamId team) const
+        uint32 RunsOf(TeamId team, bool level60Only = false) const
         {
             uint32 n = 0;
             for (Run const& run : _runs)
-                if (run.team == team)
+                if (run.team == team && (!level60Only || run.level >= SIM_TIER_LEVEL))
                     ++n;
             return n;
         }
@@ -320,25 +355,60 @@ namespace
             return false;
         }
 
+        // Today's runs of the level 60, from the table (written at the end of each run).
+        void LoadDaily()
+        {
+            _dailyLoaded = true;
+            CharacterDatabase.DirectExecute(
+                "CREATE TABLE IF NOT EXISTS `coa_world_sim_daily` (`guid` INT UNSIGNED NOT NULL, `day` INT NOT NULL, "
+                "`runs` INT UNSIGNED NOT NULL, PRIMARY KEY (`guid`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+            int64 const today = SimDay(time(nullptr));
+            if (QueryResult result = CharacterDatabase.Query(Acore::StringFormat(
+                    "SELECT `guid`, `runs` FROM `coa_world_sim_daily` WHERE `day` = {}", today)))
+                do
+                {
+                    Field* f = result->Fetch();
+                    _daily[f[0].Get<uint32>()] = { today, f[1].Get<uint32>() };
+                } while (result->NextRow());
+        }
+
         bool OnCooldown(Player* bot, time_t now) const
         {
             auto itr = _cooldown.find(bot->GetGUID().GetCounter());
-            return itr != _cooldown.end() && itr->second > now;
+            if (itr != _cooldown.end() && itr->second > now)
+                return true;
+            // A level 60 has its runs of the day (Level60RunsPerDay): never faster than a keen player.
+            if (settings.level60RunsPerDay && bot->GetLevel() >= SIM_TIER_LEVEL)
+            {
+                auto day = _daily.find(bot->GetGUID().GetCounter());
+                return day != _daily.end() && day->second.first == SimDay(now) &&
+                       day->second.second >= settings.level60RunsPerDay;
+            }
+            return false;
         }
 
-        bool TryStart(TeamId team, DungeonDef const* only, time_t now)
+        // level60Only: a run of level 60 at a level 60 dungeon, or none (Level60RunsPerDay).
+        bool TryStart(TeamId team, DungeonDef const* only, time_t now, bool level60Only = false)
         {
+            // A member of a run going on is never taken again, even back in the world already: its run of the day
+            // and its cooldown count only when the whole run ends (3.6.1: 4 runs a day for Level60RunsPerDay 3).
+            std::unordered_set<uint32> busy;
+            for (Run const& run : _runs)
+                for (ObjectGuid const& member : run.members)
+                    busy.insert(member.GetCounter());
             std::vector<Player*> free;
             for (auto const& [guid, bot] : RandomBots())
-                if (bot && bot->GetTeamId() == team && IsFreeBot(bot) && !OnCooldown(bot, now) &&
-                    !IsHeld(bot->GetGUID().GetCounter()))
+                if (bot && bot->GetTeamId() == team && IsFreeBot(bot) && !busy.count(guid.GetCounter()) &&
+                    !OnCooldown(bot, now) && !IsHeld(bot->GetGUID().GetCounter()) && !SimExcluded(bot) &&
+                    (!level60Only || bot->GetLevel() >= SIM_TIER_LEVEL))
                     free.push_back(bot);
             if (free.size() < 5)
                 return false;
 
             std::vector<DungeonDef const*> order;
             for (DungeonDef const& d : DUNGEONS)
-                if (!only || &d == only)
+                if ((!only || &d == only) && (!level60Only || d.maxLevel >= SIM_TIER_LEVEL) &&
+                    (only || !settings.maxLevel || d.maxLevel <= settings.maxLevel))
                     order.push_back(&d);
             std::shuffle(order.begin(), order.end(), std::mt19937(urand(0, 0x7FFFFFFF)));
             std::vector<Player*> freeAtTier;
@@ -411,13 +481,35 @@ namespace
             if (fit.size() < 5)
                 return {};
 
-            std::sort(fit.begin(), fit.end(), [&entrance](Player* a, Player* b)
+            // The fewest runs today first, then the gear band, the best first, then the nearest (PickBefore).
+            std::unordered_map<Player*, PickKey> keys;
+            int64 const today = SimDay(time(nullptr));
+            for (Player* bot : fit)
             {
-                float da = a->GetMapId() == entrance.GetMapId() ? a->GetExactDist(&entrance) : 1e9f;
-                float db = b->GetMapId() == entrance.GetMapId() ? b->GetExactDist(&entrance) : 1e9f;
-                return da < db;
-            });
-            return PickTierGroup(fit, [](Player* bot) { return uint32(bot->GetLevel()); }, IsTankBot, IsHealBot);
+                bool const at60 = bot->GetLevel() >= SIM_TIER_LEVEL;
+                auto day = _daily.find(bot->GetGUID().GetCounter());
+                keys[bot] = { at60 && day != _daily.end() && day->second.first == today ? day->second.second : 0,
+                              at60 ? GearBand(BotWornItemLevel(bot)) : 0,
+                              bot->GetMapId() == entrance.GetMapId() ? bot->GetExactDist(&entrance) : 1e9f };
+            }
+            std::sort(fit.begin(), fit.end(), [&keys](Player* a, Player* b) { return PickBefore(keys[a], keys[b]); });
+            auto const levelOf = [](Player* bot) { return uint32(bot->GetLevel()); };
+            // 3.6.1 (SimGuildGroups): a group of one guild when 3 of its bots can make it with others, the guild drawn
+            // evenly among those with enough free bots here; else the group as before.
+            if (SimGuildGroups())
+            {
+                auto const guildOf = [](Player* bot) { return uint32(bot->GetGuildId()); };
+                uint32 const guild = CoaWorldSimGuildRules::PickGuild(fit, guildOf,
+                    CoaWorldSimGuildRules::GUILD_DUNGEON_MIN, urand(0, 0x7FFFFFFF));
+                if (guild)
+                {
+                    std::vector<Player*> group = PickTierGroup(CoaWorldSimGuildRules::GuildFirst(fit, guildOf, guild),
+                                                               levelOf, IsTankBot, IsHealBot);
+                    if (CoaWorldSimGuildRules::CountOf(group, guildOf, guild) >= CoaWorldSimGuildRules::GUILD_DUNGEON_MIN)
+                        return group;
+                }
+            }
+            return PickTierGroup(fit, levelOf, IsTankBot, IsHealBot);
         }
 
         static bool IsTankBot(Player* bot) { return PlayerbotAI::IsTank(bot, true); }
@@ -431,21 +523,27 @@ namespace
                 return;
             static std::vector<char const*> const lines = {
                 "LFM {}, got tank and heal, meeting at the stone",
-                "{} run forming, all roles in, heading there now",
-                "anyone up for {}? group's full, going in a few",
-                "{} with a full group, see you inside",
+                "{} run forming, need 1 more dps",
+                "anyone up for {}? one dps spot left, going in a few",
+                "LF1M dps {}, then we go",
             };
             static std::vector<char const*> const linesFr = {
                 "LFM {}, on a tank et heal, rdv \u00e0 la pierre",
-                "groupe {} mont\u00e9, tous les r\u00f4les sont l\u00e0, on y va",
-                "qui pour {} ? groupe complet, on part dans pas longtemps",
-                "{} avec un groupe complet, \u00e0 tout' dedans",
+                "groupe {} en cours, il manque 1 dps",
+                "qui pour {} ? reste une place de dps, on part dans pas longtemps",
+                "cherche 1 dps pour {} et on y va",
+            };
+            static std::vector<char const*> const linesDe = {
+                "LFM {}, tank und heal sind da, treffpunkt am stein",
+                "{} gruppe steht fast, brauchen noch 1 dps",
+                "wer hat bock auf {}? ein dps platz frei, gehen gleich rein",
+                "LF1M dps {}, dann gehts los",
             };
             bool const fr = BotsFrench();
-            auto const& pool = fr ? linesFr : lines;
+            auto const& pool = fr ? linesFr : BotsGerman() ? linesDe : lines;
             std::string line = Acore::StringFormat(pool[urand(0, pool.size() - 1)], DungeonName(*run.dungeon, fr));
             // The bank's line when it has one.
-            if (!BotLine(leader, "dsim_lfm", { { "dungeon", run.dungeon->name }, { "need", "1 dps" } }) && BotChatOn())
+            if (!BotLine(leader, "dsim_lfm", { { "dungeon", run.dungeon->name }, { "need", "1 dps" } }) && !BankHas("dsim_lfm") && BotChatOn())
                 botAI->SayToChannel(line, LOOKING_FOR_GROUP);
         }
 
@@ -456,6 +554,9 @@ namespace
             {
                 case Phase::Gathering:
                 {
+                    // Invited by a player meanwhile, or taken by a group: the run goes on without it, or not at all.
+                    for (ObjectGuid const& guid : ForgetTaken(run.Owner()))
+                        std::erase(run.members, guid);
                     uint32 there = 0;
                     uint32 online = 0;
                     for (ObjectGuid const& guid : run.members)
@@ -501,28 +602,27 @@ namespace
             int32 spread = int32(minutes * settings.durationSpreadPct / 100);
             minutes = uint32(std::max<int32>(5, int32(minutes) + irand(-spread, spread)));
 
-            std::vector<ObjectGuid> inside;
+            // Looked at again: free when picked, a bot may be in a group, an instance or a queue by now. It stays there.
+            std::vector<CoaWorldFreeRules::Member> state;
             for (ObjectGuid const& guid : run.members)
             {
                 Player* bot = ObjectAccessor::FindPlayer(guid);
-                if (!bot || !bot->IsInWorld() || bot->IsInCombat() || !bot->IsAlive())
-                    continue;
-                PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-                bool atDoor = bot->GetMapId() == run.entrance.GetMapId() && bot->GetExactDist(&run.entrance) < AT_ENTRANCE;
-                if (!botAI || (!atDoor && botAI->HasPlayerNearby(150.0f)))
-                    continue;
-                inside.push_back(guid);
+                state.push_back(RunMember(bot, bot && bot->GetMapId() == run.entrance.GetMapId() &&
+                                               bot->GetExactDist(&run.entrance) < AT_ENTRANCE));
             }
+            std::vector<ObjectGuid> inside;
+            for (std::size_t i : CoaWorldFreeRules::GoIn(state))
+                inside.push_back(run.members[i]);
 
-            // Who is not going in goes back to its usual life.
+            // Who is not going in goes back to its usual life, unless it does something else already.
             for (ObjectGuid const& guid : run.members)
                 if (std::find(inside.begin(), inside.end(), guid) == inside.end())
-                    if (Player* bot = ObjectAccessor::FindPlayer(guid))
+                    if (Player* bot = ObjectAccessor::FindPlayer(guid); MayLeaveWorld(bot))
                         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
                             botAI->rpgInfo.ChangeToIdle();
-            ReleaseBots(run.Owner(), inside.size() < 3);
+            ReleaseBots(run.Owner(), inside.empty());
 
-            if (inside.size() < 3)
+            if (inside.empty())
             {
                 run.members.clear();
                 return;
@@ -543,11 +643,10 @@ namespace
                     sRandomPlayerbotMgr.LogoutPlayerBot(guid);
             }
 
-            // The bosses of this run: all of a small dungeon, some of a big one.
+            // The bosses of this run: all of a small dungeon, some of a big one (MaxBossesPerRun, BossesKilled).
             std::vector<uint32> bosses = run.dungeon->bosses;
             std::shuffle(bosses.begin(), bosses.end(), std::mt19937(urand(0, 0x7FFFFFFF)));
-            if (bosses.size() > 7)
-                bosses.resize(urand(4, 7));
+            bosses.resize(BossesKilled(uint32(bosses.size()), settings.maxBossesPerRun, urand(0, 0x7FFFFFFF)));
             run.killed = bosses;
 
             run.members = inside;
@@ -594,6 +693,13 @@ namespace
                 for (ObjectGuid const& guid : run.members)
                 {
                     _cooldown[guid.GetCounter()] = now + settings.botCooldownMinutes * MINUTE;
+                    auto& day = _daily[guid.GetCounter()];
+                    int64 const today = SimDay(now);
+                    day = { today, day.first == today ? day.second + 1 : 1 };
+                    // Kept across a restart: never more runs a day than a keen player (coa_world_sim_daily).
+                    CharacterDatabase.Execute(Acore::StringFormat(
+                        "REPLACE INTO `coa_world_sim_daily` (`guid`, `day`, `runs`) VALUES ({}, {}, {})",
+                        guid.GetCounter(), today, day.second));
                     auto itr = run.rewards.find(guid);
                     if (sPlayerbotAIConfig.coaSelfFoundRollLog && (itr == run.rewards.end() || !itr->second.given))
                         LOG_INFO("playerbots.loot", "dungeon sim: not given to {} ({}): not back before the end of the return",
@@ -707,6 +813,15 @@ namespace
             for (auto const& [guid, reward] : run.rewards)
                 items += uint32(reward.items.size());
             _today.items += items;
+            CoaWorldState::RunRow row;
+            row.map = run.dungeon->mapId;
+            row.levelMin = row.levelMax = run.level;
+            row.tier = uint32(run.tier);
+            (run.team == TEAM_ALLIANCE ? row.alliance : row.horde) = uint32(run.members.size());
+            row.duration = uint32(run.insideUntil - run.enteredAt);
+            row.bosses = uint32(run.killed.size());
+            row.items = items;
+            CoaWorldState::Run(row, now);
             _last.push_front({ run.dungeon, uint32(run.members.size()), uint32(run.insideUntil - run.enteredAt),
                                uint32(run.killed.size()), run.level, now, run.tier });
             if (_last.size() > 8)
@@ -862,8 +977,13 @@ namespace
                 "{} fini, et enfin un bleu", "bon run {}, merci \u00e0 tous" };
             static std::vector<char const*> const plainFr = { "gg", "{} fini, gg \u00e0 tous", "merci pour le run {}",
                 "{} clean, encore rien pour moi", "gg, c'\u00e9tait long {}" };
+            static std::vector<char const*> const happyDe = { "endlich ein drop in {}", "gg, {} war heute gro\u00dfz\u00fcgig",
+                "{} durch, und endlich was blaues", "guter {} run, danke an alle" };
+            static std::vector<char const*> const plainDe = { "gg", "{} durch, gg an alle", "danke f\u00fcr den {} run",
+                "{} clear, wieder nix f\u00fcr mich", "gg, das war ein langes {}" };
             bool const fr = BotsFrench();
-            auto const& pool = goodDrop ? (fr ? happyFr : happy) : (fr ? plainFr : plain);
+            bool const de = !fr && BotsGerman();
+            auto const& pool = goodDrop ? (fr ? happyFr : de ? happyDe : happy) : (fr ? plainFr : de ? plainDe : plain);
             std::string line = Acore::StringFormat(pool[urand(0, pool.size() - 1)], DungeonName(*run.dungeon, fr));
             // The bank's line first, with the run's best item for %item.
             std::string item;
@@ -884,6 +1004,8 @@ namespace
 
         std::vector<Run> _runs;
         std::unordered_map<uint32, time_t> _cooldown;
+        std::unordered_map<uint32, std::pair<int64, uint32>> _daily;  // bot -> (day, runs that day)
+        bool _dailyLoaded = false;
         time_t _nextStart[2] = { 0, 0 };
         uint32 _checkTimer = 0;
         uint32 _lastId = 0;
@@ -895,8 +1017,18 @@ namespace
     {
         auto key = [](char const* name) { return std::string(PREFIX) + name; };
         settings.enabled = sConfigMgr->GetOption<bool>(key("Enable"), true, false);
+        LoadSimExclude();  // shared with RaidSim: a second call with the same lists does nothing
         // 3.2.3: 0 (the default) = one group a side for every 250 bots online (500 = 2, 1 000 = 4, 2 000 = 8).
-        settings.groupsPerFaction = std::min<uint32>(10, sConfigMgr->GetOption<uint32>(key("GroupsPerFaction"), 0, false));
+        // Above its maximum: the maximum, and told.
+        auto capped = [&key](char const* name, uint32 byDefault, uint32 most)
+        {
+            uint32 const value = sConfigMgr->GetOption<uint32>(key(name), byDefault, false);
+            if (value > most)
+                LOG_WARN("playerbots.coa", "{} = {}: {} is the most, taken as {}", key(name), value, most, most);
+            return std::min(value, most);
+        };
+        settings.groupsPerFaction = capped("GroupsPerFaction", 0, CoaWorldDungeonSimRules::MAX_GROUPS_SET);
+        settings.maxLevel = sConfigMgr->GetOption<uint32>(key("MaxLevel"), 0, false);
         settings.factionIntervalSeconds = sConfigMgr->GetOption<uint32>(key("FactionIntervalSeconds"), 600, false);
         settings.botCooldownMinutes = sConfigMgr->GetOption<uint32>(key("BotCooldownMinutes"), 120, false);
         settings.gatherMinutes = std::clamp<uint32>(sConfigMgr->GetOption<uint32>(key("GatherMinutes"), 6, false), 1, 30);
@@ -905,7 +1037,12 @@ namespace
         settings.xpPct = std::min<uint32>(1000, sConfigMgr->GetOption<uint32>(key("XpPct"), 100, false));
         settings.announce = sConfigMgr->GetOption<bool>(key("Announce"), true, false);
         settings.heroicMinItemLevel = sConfigMgr->GetOption<uint32>(key("HeroicMinItemLevel"), 52, false);
-        settings.mythicMinItemLevel = sConfigMgr->GetOption<uint32>(key("MythicMinItemLevel"), 61, false);
+        settings.mythicMinItemLevel = sConfigMgr->GetOption<uint32>(key("MythicMinItemLevel"), 58, false);
+        settings.level60RunsPerDay = capped("Level60RunsPerDay", 3, 12);
+        settings.maxBossesPerRun = sConfigMgr->GetOption<uint32>(key("MaxBossesPerRun"), 12, false);
+        if (settings.maxBossesPerRun)
+            settings.maxBossesPerRun = std::clamp<uint32>(settings.maxBossesPerRun, 4, 30);
+        settings.level60AwayPct = capped("Level60AwayPercent", 12, 50);
         settings.reputation = sConfigMgr->GetOption<bool>(key("Reputation"), true, false);
     }
 

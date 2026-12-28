@@ -8,13 +8,19 @@
 #define PLAYERBOTS_MOVEMENTACTIONS_H
 
 #include "Action.h"
+#include "Ai/Coa/Combat/PullGuard/CoaReachPathRule.h"
+#include "Ai/Coa/Combat/PullGuard/CoaRetreatPullGuardRule.h"
 #include "LastMovementValue.h"
+#include "ObjectGuid.h"
 #include "PlayerbotAIConfig.h"
 #include <cmath>
+#include <vector>
 
 class Player;
 class PlayerbotAI;
 class Unit;
+class DynamicObject;
+class PathGenerator;
 class WorldObject;
 
 struct Position;
@@ -24,14 +30,15 @@ struct Position;
 #define ANGLE_120_DEG (2.f * static_cast<float>(M_PI) / 3.f)
 
 // CoA: enemy ground effects (pools, clouds: DynamicObjects with periodic damage) around a bot in an instance. "avoid aoe"
-// only steps out of one the bot already stands in; these let moves keep out of them (ladiabale's ZG captures, 22/10).
+// only steps out of one the bot already stands in; these let moves keep out of them (a player's ZG captures, 22/10).
 struct CoaGround
 {
     float x, y, radius;
 };
 // Hakkar's Blood Siphon is running (Heart of Hakkar 9780022 near): his poison pools are its counter then.
 bool CoaHakkarSiphon(Player* bot);
-std::vector<CoaGround> CoaHostileGround(Player* bot);
+// Dungeons and raids; `openWorld`: also elsewhere, for the moves a world boss forces.
+std::vector<CoaGround> CoaHostileGround(Player* bot, bool openWorld = false);
 // The aura reaches about radius + 1.5 yd (the player's combat reach); margin comes on top of that.
 bool CoaInGround(std::vector<CoaGround> const& zones, float x, float y, float margin = 0.5f);
 bool CoaSegmentCrossesGround(std::vector<CoaGround> const& zones, float x0, float y0, float x1, float y1, float margin = 0.5f);
@@ -46,7 +53,7 @@ protected:
     bool MoveNear(uint32 mapId, float x, float y, float z, float distance = sPlayerbotAIConfig.contactDistance,
                   MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveToLOS(WorldObject* target, bool ranged = false);
-    bool IsBodyPullRisk(float x, float y, float z);
+    bool IsBodyPullRisk(float x, float y, float z, bool forcedAway = false);
     bool MoveTo(uint32 mapId, float x, float y, float z, bool idle = false, bool react = false,
                 bool normal_only = false, bool exact_waypoint = false,
                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL, bool lessDelay = false,
@@ -60,6 +67,10 @@ protected:
     bool Follow(Unit* target, float distance, float angle);
     bool ChaseTo(WorldObject* obj, float distance = 0.0f);
     bool ReachCombatTo(Unit* target, float distance = 0.0f);
+    bool WaitsForPackOnWay(Unit* target, PathGenerator const& path);
+    bool WaitsToHeal(Unit* target, PathGenerator const& path);
+    bool IdlePackOnWay(WorldObject* target, PathGenerator const& path);
+    bool PlayerTanksHere();
     float MoveDelay(float distance, bool backwards = false);
     void WaitForReach(float distance);
     void SetNextMovementDelay(float delayMillis);
@@ -70,7 +81,11 @@ protected:
     bool Flee(Unit* target);
     void ClearIdleState();
     void UpdateMovementState();
-    bool MoveAway(Unit* target, float distance = sPlayerbotAIConfig.fleeDistance, bool backwards = false);
+    // hazards (CoA retreat pull guard): idle hostile mobs whose aggro sphere a step must not cross; when every step
+    // crosses one, the least deep step is taken. nullptr: the moves as before.
+    // keepLevel: in a dungeon, no step into the void or down to the floor below; false when every step is one.
+    bool MoveAway(Unit* target, float distance = sPlayerbotAIConfig.fleeDistance, bool backwards = false,
+                  std::vector<CoaRetreatPullGuardRule::Hazard> const* hazards = nullptr, bool keepLevel = false);
     bool MoveFromGroup(float distance);
     bool Move(float angle, float distance);
     bool MoveInside(uint32 mapId, float x, float y, float z, float distance = sPlayerbotAIConfig.followDistance,
@@ -81,6 +96,9 @@ protected:
     bool FleePosition(Position pos, float radius, uint32 minInterval = 1000,
                       MovementPriority priority = MovementPriority::MOVEMENT_COMBAT);
     bool CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList);
+    // Out of a ground cloud onto a spot really outside it (CoaStepOutRule.h), clear of the other clouds, the telegraph
+    // markers and the ground hazards registry; false when none is clear (the caller keeps FleePosition).
+    bool StepOutOfCloud(DynamicObject* cloud, float radius);
 
 protected:
     struct CheckAngle
@@ -89,13 +107,14 @@ protected:
         bool strict;
     };
 
+    void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
+
 private:
     // float SearchBestGroundZForPath(float x, float y, float z, bool generatePath, float range = 20.0f, bool
     // normal_only = false, float step = 8.0f);
     const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
                                                   bool normal_only = false, float step = 8.0f);
     bool wasMovementRestricted = false;
-    void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
 };
 
 class FleeAction : public MovementAction
@@ -107,6 +126,18 @@ public:
 
     bool Execute(Event event) override;
     bool isUseful() override;
+
+private:
+    // CoA retreat pull guard: the idle hostile mobs around, searched once per CACHE_MS for this bot.
+    std::vector<CoaRetreatPullGuardRule::Hazard> const& RetreatHazards(Unit* target);
+
+    std::vector<CoaRetreatPullGuardRule::Hazard> retreatHazards;
+    ObjectGuid retreatHazardsTarget;
+    uint32 retreatHazardsMs = 0;
+    uint32 retreatHazardsMap = 0;
+    float retreatHazardsX = 0.0f;
+    float retreatHazardsY = 0.0f;
+    bool retreatHazardsValid = false;
 };
 
 class FleeWithPetAction : public MovementAction
@@ -132,8 +163,11 @@ protected:
     bool AvoidAuraWithDynamicObj();
     bool AvoidGameObjectWithDamage();
     bool AvoidUnitWithDamageAura();
+    // The effect the bot moves out of: whether that move ends outside it (its channel is worth stopping then).
+    void NoteFled(Position const& center, float radius);
+    bool endsOutside = false;
     time_t lastTellTimer = 0;
-    int lastMoveTimer = 0;
+    uint32 lastMoveTimer = 0;
     int moveInterval;
 };
 
@@ -153,7 +187,7 @@ protected:
     Player* NearestGroupMember(float dis = sPlayerbotAIConfig.sightDistance);
     float AverageGroupAngle(Unit* from, bool ranged = false, bool self = false);
     Position GetNearestPosition(std::vector<Position> const& positions);
-    int lastMoveTimer = 0;
+    uint32 lastMoveTimer = 0;
     int moveInterval;
 };
 
@@ -226,6 +260,9 @@ public:
     MoveToLootAction(PlayerbotAI* botAI) : MovementAction(botAI, "move to loot") {}
 
     bool Execute(Event event) override;
+
+private:
+    CoaReachPathRule::Wait packOnWay;  // of its own: a loot does not use up the wait of the next fight
 };
 
 class MoveOutOfEnemyContactAction : public MovementAction

@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "CoaMsTimeRules.h"
 #include "TravelMgr.h"
 #include "AreaDefines.h"
 #include "CellImpl.h"
@@ -1324,6 +1325,9 @@ bool RpgTravelDestination::isActive(Player* bot)
     }
 
     FactionTemplateEntry const* factionEntry = sFactionTemplateStore.LookupEntry(cInfo->faction);
+    if (!factionEntry)
+        return false;
+
     ReputationRank reaction = bot->GetReputationRank(factionEntry->faction);
 
     return reaction > REP_NEUTRAL;
@@ -1402,6 +1406,9 @@ bool GrindTravelDestination::isActive(Player* bot)
         return false;
 
     FactionTemplateEntry const* factionEntry = sFactionTemplateStore.LookupEntry(cInfo->faction);
+    if (!factionEntry)
+        return false;
+
     ReputationRank reaction = bot->GetReputationRank(factionEntry->faction);
 
     return reaction < REP_NEUTRAL;
@@ -1452,6 +1459,9 @@ bool BossTravelDestination::isActive(Player* bot)
         return false;
 
     FactionTemplateEntry const* factionEntry = sFactionTemplateStore.LookupEntry(cInfo->faction);
+    if (!factionEntry)
+        return false;
+
     ReputationRank reaction = Unit::GetFactionReactionTo(bot->GetFactionTemplateEntry(), factionEntry);
 
     if (reaction >= REP_NEUTRAL)
@@ -1587,7 +1597,7 @@ bool TravelTarget::isActive()
     if (forced && isTraveling())
         return true;
 
-    if ((statusTime > 0 && startTime + statusTime < getMSTime()))
+    if ((statusTime > 0 && CoaMsTime::Elapsed(startTime, getMSTime()) > statusTime))
     {
         setStatus(TRAVEL_STATUS_EXPIRED);
         return false;
@@ -4743,6 +4753,9 @@ void TravelMgr::PrepareDestinationCache()
                 creatureTemplate->Entry != 3838 && creatureTemplate->Entry != 29480)
         {
             FactionTemplateEntry const* factionEntry = sFactionTemplateStore.LookupEntry(creatureTemplate->faction);
+            if (!factionEntry)
+                continue;
+
             bool forHorde = !(factionEntry->hostileMask & 4);
             bool forAlliance = !(factionEntry->hostileMask & 2);
 

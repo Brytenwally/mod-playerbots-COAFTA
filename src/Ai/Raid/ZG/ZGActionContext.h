@@ -24,6 +24,7 @@ public:
         creators["hakkar move to siphon pool"] = &RaidZulGurubActionContext::hakkar_move_to_siphon_pool;
         creators["thekal mark"] = &RaidZulGurubActionContext::thekal_mark;
         creators["jindo mark"] = &RaidZulGurubActionContext::jindo_mark;
+        creators["jindo walk to totem"] = &RaidZulGurubActionContext::jindo_walk_to_totem;
         creators["grilek prey run"] = &RaidZulGurubActionContext::grilek_prey_run;
 
         // High Priest Venoxis
@@ -36,17 +37,7 @@ public:
     }
 
 private:
-    // The Heart of Hakkar first (it only exists during Blood Siphon), then the Sons of Hakkar, then him.
-    static Action* hakkar_mark(PlayerbotAI* botAI)
-    {
-        // CoA Combat (HK1): the heart the CoA script summons (92005) first, with the fixes on.
-        std::vector<uint32> order;
-        if (ZulGurubHelpers::ZgCoaFixesOn())
-            order.push_back(ZulGurubHelpers::NPC_COA_HEART_OF_HAKKAR_SCRIPT);
-        order.push_back(static_cast<uint32>(ZulGurubHelpers::ZulGurubNpcs::NPC_COA_HEART_OF_HAKKAR));
-        order.push_back(static_cast<uint32>(ZulGurubHelpers::ZulGurubNpcs::NPC_SON_OF_HAKKAR));
-        return new RaidKillOrderMarkAction(botAI, "hakkar mark", "hakkar", order);
-    }
+    static Action* hakkar_mark(PlayerbotAI* botAI) { return new HakkarMarkAction(botAI); }
     static Action* hakkar_move_to_siphon_pool(PlayerbotAI* botAI) { return new HakkarMoveToSiphonPoolAction(botAI); }
     // CoA Combat (TK1): Lor'Khan (he heals), then Zath, then Thekal.
     static Action* thekal_mark(PlayerbotAI* botAI)
@@ -64,6 +55,7 @@ private:
             { ZulGurubHelpers::NPC_BRAIN_WASH_TOTEM, ZulGurubHelpers::NPC_POWERFUL_HEALING_WARD,
               ZulGurubHelpers::NPC_SHADE_OF_JINDO });
     }
+    static Action* jindo_walk_to_totem(PlayerbotAI* botAI) { return new JindoWalkToTotemAction(botAI); }
     static Action* grilek_prey_run(PlayerbotAI* botAI) { return new GrilekPreyRunAction(botAI); }
     static Action* hakkar_avoid_blood_scythe(PlayerbotAI* botAI) { return new HakkarAvoidBloodScytheAction(botAI); }
     static Action* hakkar_move_from_blood_pool(PlayerbotAI* botAI)

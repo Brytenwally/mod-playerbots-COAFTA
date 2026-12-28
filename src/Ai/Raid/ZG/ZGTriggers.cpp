@@ -5,6 +5,7 @@
  */
 
 #include "ZGTriggers.h"
+#include "JindoCurseRule.h"
 #include "Playerbots.h"
 #include "ZGHelpers.h"
 #include "MovementActions.h"
@@ -55,6 +56,16 @@ bool HakkarSiphonPoolTrigger::IsActiveInEncounter()
     // Cheapest first: the auras, then Hakkar himself (any other boss of the raid stops here), then the heart search.
     return ZgCoaFixesOn() && LacksPoisonousBlood(bot) && AI_VALUE2(Unit*, "find target", "hakkar") &&
            CoaHakkarSiphon(bot) && FindPoisonPool(bot, 60.0f);
+}
+
+bool JindoHiddenTotemTrigger::IsActiveInEncounter()
+{
+    return HiddenJindoTarget(botAI, bot) != nullptr;
+}
+
+bool JindoLateCurseTrigger::IsActiveInEncounter()
+{
+    return JindoCurseMs(bot) >= CURSE_FIRST_GUARD_MS;
 }
 
 bool GrilekPursuitTrigger::IsActiveInEncounter()

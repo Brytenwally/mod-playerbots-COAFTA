@@ -8,12 +8,15 @@
 #include "AscensionFreepick.h"
 #include "AscensionMysticEnchant.h"
 #include "AscensionWarcraftRebornRules.h"
+#include "CharacterCache.h"
 #include "CoaDbCheck.h"
+#include "CoaRebornRoleRules.h"
 #include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Log.h"
 #include "Player.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
@@ -42,6 +45,8 @@ struct SpecBuild
 {
     std::string Name;
     WcrRole Role = WcrRole::MeleeDps;
+    // A tank tree of a class of AiPlayerbot.CoaWcrNoTankClasses: no bot plays it as a tank (CoaRebornRoleRules.h).
+    bool Barred = false;
     uint32 PrimaryStat = 0;
     std::vector<AscensionFreepick::GuideSpell> Spells;
     std::vector<AscensionMysticEnchant::GuideEnchant> Enchants;
@@ -113,7 +118,7 @@ bool ParseRole(std::string const& text, WcrRole& role)
 std::mutex BuildsLock;
 std::shared_ptr<Builds const> LoadedBuilds;
 
-std::shared_ptr<Builds const> ReadBuilds()
+std::shared_ptr<Builds> ReadBuildRows()
 {
     auto builds = std::make_shared<Builds>();
     for (uint8 classId = CLASS_WARRIOR; classId <= CLASS_DRUID; ++classId)
@@ -183,6 +188,19 @@ std::shared_ptr<Builds const> ReadBuilds()
     return builds;
 }
 
+// The rows, then the tank trees of the classes of AiPlayerbot.CoaWcrNoTankClasses marked (read with the rows: at
+// start and on the builds' reload command).
+std::shared_ptr<Builds const> ReadBuilds()
+{
+    std::shared_ptr<Builds> builds = ReadBuildRows();
+    std::string const noTank = sConfigMgr->GetOption<std::string>("AiPlayerbot.CoaWcrNoTankClasses", "6", false);
+    for (auto& [classId, specs] : *builds)
+        for (SpecBuild& build : specs)
+            build.Barred = CoaRebornRoles::Barred(CoaRebornRoles::ClassListed(noTank, classId),
+                                                  build.Role == WcrRole::Tank);
+    return builds;
+}
+
 std::shared_ptr<Builds const> CurrentBuilds()
 {
     std::lock_guard<std::mutex> guard(BuildsLock);
@@ -195,6 +213,33 @@ SpecBuild const* BuildOf(Builds const& builds, uint8 classId, uint8 spec)
 {
     auto const found = builds.find(classId);
     return found == builds.end() || spec >= SPEC_COUNT ? nullptr : &found->second[spec];
+}
+
+// A tank tree no bot of the class plays as a tank (AiPlayerbot.CoaWcrNoTankClasses).
+bool BarredSpec(uint8 classId, uint8 spec)
+{
+    std::shared_ptr<Builds const> const builds = CurrentBuilds();
+    SpecBuild const* build = BuildOf(*builds, classId, spec);
+    return build && build->Barred;
+}
+
+// The role a tree is played in: its own, a barred tank tree as melee damage (the Blood Death Knight of a player).
+WcrRole PlayedRole(uint8 classId, uint8 spec)
+{
+    return BarredSpec(classId, spec) ? WcrRole::MeleeDps : GetWcrSpecRole(classId, spec);
+}
+
+// The tree a random bot of a barred tree moves to (a Blood Death Knight goes Frost).
+uint8 AllowedSpec(uint8 classId, uint8 spec)
+{
+    std::array<bool, 3> barred{};
+    std::array<bool, 3> heal{};
+    for (uint8 i = 0; i < SPEC_COUNT; ++i)
+    {
+        barred[i] = BarredSpec(classId, i);
+        heal[i] = GetWcrSpecRole(classId, i) == WcrRole::Heal;
+    }
+    return CoaRebornRoles::MovedSpec(spec, barred, heal);
 }
 
 bool Exists(uint32 spellId)
@@ -238,7 +283,7 @@ std::vector<uint8> SpecsOfRole(uint8 classId, CoaRole role)
 {
     std::vector<uint8> specs;
     for (uint8 spec = 0; spec < SPEC_COUNT; ++spec)
-        if (ToCoaRole(GetWcrSpecRole(classId, spec)) == role)
+        if (!BarredSpec(classId, spec) && ToCoaRole(GetWcrSpecRole(classId, spec)) == role)
             specs.push_back(spec);
     return specs;
 }
@@ -287,6 +332,17 @@ int32 MatchedSpec(Player const* bot)
 uint32 StoredSpec(Player const* bot)
 {
     return sRandomPlayerbotMgr.GetValue(bot->GetGUID().GetCounter(), SPEC_VALUE);
+}
+
+// A random bot judged by its account, not by the rotation: Dungeon Clear logs its pool bots in outside currentBots,
+// where IsRandomBot is false, and its queue fills then forced a barred tree on them (SetWcrSpec). A player's own
+// character and an addclass bot are not (CoaRebornRoles::RandomByAccount).
+bool RandomAccountBot(ObjectGuid::LowType guid)
+{
+    uint32 const account = sCharacterCache->GetCharacterAccountIdByGuid(ObjectGuid::Create<HighGuid::Player>(guid));
+    bool const randomAccount = account && sPlayerbotAIConfig.IsInRandomAccountList(account);
+    return CoaRebornRoles::RandomByAccount(account, randomAccount,
+                                           randomAccount && sRandomPlayerbotMgr.IsAccountType(account, 2));
 }
 
 bool KnowsAnyRank(AscensionWarcraftReborn::Data const& data, Player const* bot, uint32 spellId)
@@ -519,6 +575,10 @@ uint8 GetWcrSpec(Player const* bot)
         spec = uint8(matched);
     else
         spec = PickedSpec(bot);
+    // A random bot of a barred tank tree (stored before AiPlayerbot.CoaWcrNoTankClasses listed its class) plays
+    // another tree; ApplyWcrBuild stores it and gives its build. A player's own character keeps its tree.
+    if (RandomAccountBot(guid))
+        spec = AllowedSpec(bot->getClass(), spec);
     std::lock_guard<std::mutex> guard(SpecCacheLock);
     SpecCache[guid] = spec;
     return spec;
@@ -556,12 +616,12 @@ CoaRole ToCoaRole(WcrRole role)
 
 CoaRole GetWcrRole(Player const* bot)
 {
-    return ToCoaRole(GetWcrSpecRole(bot->getClass(), GetWcrSpec(bot)));
+    return ToCoaRole(PlayedRole(bot->getClass(), GetWcrSpec(bot)));
 }
 
 bool IsWcrRanged(Player const* bot)
 {
-    WcrRole const role = GetWcrSpecRole(bot->getClass(), GetWcrSpec(bot));
+    WcrRole const role = PlayedRole(bot->getClass(), GetWcrSpec(bot));
     return role == WcrRole::RangedDps || role == WcrRole::Heal;
 }
 
@@ -575,7 +635,10 @@ bool ApplyWcrBuild(Player* bot)
     if (!IsRebornBot(bot))
         return false;
     uint8 const spec = GetWcrSpec(bot);
-    if (!StoredSpec(bot) && sRandomPlayerbotMgr.IsRandomBot(bot))
+    // Stored when none is, or when the stored tree was barred and the bot moved (GetWcrSpec, AllowedSpec). With
+    // AiPlayerbot.CoaWcrNoTankClasses empty a valid stored tree is always the one played: nothing written, as before.
+    uint32 const stored = StoredSpec(bot);
+    if ((!stored || (stored <= SPEC_COUNT && stored != spec + 1u)) && RandomAccountBot(bot->GetGUID().GetCounter()))
         sRandomPlayerbotMgr.SetValue(bot, SPEC_VALUE, spec + 1);
 
     std::shared_ptr<Builds const> const builds = CurrentBuilds();
@@ -643,6 +706,16 @@ bool SetWcrSpec(Player* bot, uint8 spec, std::string& error)
         error = "spec must be 0, 1 or 2";
         return false;
     }
+    if (BarredSpec(bot->getClass(), spec) && RandomAccountBot(bot->GetGUID().GetCounter()))
+    {
+        error = "this tank tree is barred for random bots of the class (AiPlayerbot.CoaWcrNoTankClasses)";
+        LOG_DEBUG("playerbots", "coa wcr: {} keeps its tree, {} refused: {}", bot->GetName(), uint32(spec), error);
+        // The tree it plays (GetWcrSpec moved it) gets its build now: a bot logged in outside the rotation (Dungeon
+        // Clear) has no other ApplyWcrBuild before its next login by the rotation.
+        if (!bot->IsInCombat() && bot->IsAlive())
+            ApplyWcrBuild(bot);
+        return false;
+    }
     if (bot->IsInCombat() || !bot->IsAlive())
     {
         error = "not now: in combat or dead";
@@ -678,10 +751,11 @@ std::vector<std::string> DescribeWcr(Player const* bot)
     uint8 const active = GetWcrSpec(bot);
     std::vector<std::string> lines;
     lines.push_back("WCR spec " + std::to_string(active) + ": " + GetWcrSpecName(classId, active) + " (" +
-                    WcrRoleName(GetWcrSpecRole(classId, active)) + ")");
+                    WcrRoleName(PlayedRole(classId, active)) + ")");
     for (uint8 spec = 0; spec < SPEC_COUNT; ++spec)
         lines.push_back(std::string(spec == active ? ">" : "") + "spec " + std::to_string(spec) + ": " +
-                        GetWcrSpecName(classId, spec) + " (" + WcrRoleName(GetWcrSpecRole(classId, spec)) + ")");
+                        GetWcrSpecName(classId, spec) + " (" + WcrRoleName(GetWcrSpecRole(classId, spec)) +
+                        (BarredSpec(classId, spec) ? ", barred: played as mdps" : "") + ")");
     return lines;
 }
 

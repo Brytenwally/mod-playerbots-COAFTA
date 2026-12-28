@@ -94,7 +94,7 @@ bool CoaHoldsExclusiveSibling(Player* bot, SpellInfo const* info);
 bool CoaRotationMayCast(PlayerbotAI* botAI, Player* bot, SpellInfo const* info);
 
 // Whether a bot that is no tank must leave this spell alone: a taunt, or a buff raising the threat of the
-// bot itself (Dogsmeller, 07/10: a damage dealer taunting the mobs off the tank). Every cast passes here.
+// bot itself (player report, 07/10: a damage dealer taunting the mobs off the tank). Every cast passes here.
 bool CoaTankOnlySpell(Player* bot, SpellInfo const* info, Unit* target);
 
 // Whether the target already wears a rival buff of this one from the bot (a caster keeps one of them on each target).
@@ -197,6 +197,7 @@ void CoaAnnounceJoin(Player* bot, Player* master);
 // CoA 3.3.2 (AiPlayerbot.CoaLive.InviteFinderLevel): a bot invited by hand that would keep the player's group out of
 // the Dungeon Finder is rebuilt at the player's level, except on a realm where bots keep their level; the
 // player's own characters are never changed. The bot joins in every case. message: what the player is told (or empty).
+// With AiPlayerbot.CoaRecruit.KeepRealGuildBots a bot of a player's guild joins as it is, instead of being rebuilt.
 void CoaPrepareInvitedBot(Player* master, Player* bot, std::string& message);
 
 // Turns the master's group into a raid of `size` (25 when 0, 6 to 40) filled with recruited bots:
@@ -235,11 +236,14 @@ bool CoaQueueMainTankSync(Player* bot);
 // the role, nearest level), of that class when classId is not 0, none of those in `skip`. chosenFits
 // tells whether it already holds a specialization of the role.
 // With AiPlayerbot.CoaSelfFound, only a bot within levelTolerance of the master's level is taken.
+// With AiPlayerbot.CoaRecruit.KeepRealGuildBots so is a bot of a player's guild, already of the role.
 Player* FindCoaRecruit(Player* master, CoaRole role, uint8 classId, std::set<ObjectGuid> const& skip, bool& chosenFits,
                        uint32 levelTolerance = 0, uint32 onlyGuildId = 0, bool noInstance = false);
 
 // Makes the chosen bot ready to play `role` beside `master`: rebuilt at the master's level when more
 // than levelTolerance levels away, given a specialization of the role and its gear, talents spent.
+// With AiPlayerbot.CoaRecruit.KeepRealGuildBots a bot of a player's guild that would be rebuilt or change
+// specialization is refused, untouched.
 bool PrepareCoaRecruit(Player* master, Player* chosen, CoaRole role, bool chosenFits, uint32 levelTolerance,
                        std::string& message);
 

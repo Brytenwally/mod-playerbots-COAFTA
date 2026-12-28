@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <unordered_set>
 
 enum class BotCheatMask : uint32
 {
@@ -167,6 +168,7 @@ public:
     std::vector<uint32> randomBotMaps;
     std::vector<uint32> randomBotQuestItems;
     std::vector<uint32> randomBotAccounts;
+    std::unordered_set<uint32> randomBotAccountSet;  // the same ids, for IsInRandomAccountList
     std::vector<uint32> randomBotSpellIds;
     std::vector<uint32> randomBotQuestIds;
     uint32 randomBotTeleportDistance;
@@ -276,12 +278,15 @@ public:
 
     std::string randomBotAutoJoinICBrackets;
     std::string randomBotAutoJoinEYBrackets;
+    std::string randomBotAutoJoinAkhenBrackets;
     std::string randomBotAutoJoinAVBrackets;
     std::string randomBotAutoJoinABBrackets;
     std::string randomBotAutoJoinWSBrackets;
 
     uint32 randomBotAutoJoinBGICCount;
     uint32 randomBotAutoJoinBGEYCount;
+    uint32 randomBotAutoJoinBGAkhenCount;
+    uint32 randomBotAutoJoinBGMaxSharePct;
     uint32 randomBotAutoJoinBGAVCount;
     uint32 randomBotAutoJoinBGABCount;
     uint32 randomBotAutoJoinBGWSCount;
@@ -427,6 +432,7 @@ public:
     bool coaSpecRotations;
     uint32 coaHealerManaReserve;
     uint32 coaCasterManaReserve;
+    uint32 coaHealerHeavyAttackPct;
     bool coaGroupTelemetry;
     bool coaGroupTelemetryRaids;
     uint32 coaLogTargets;
@@ -440,6 +446,10 @@ public:
     uint32 coaPlayersReplaceBotsMin;
     bool coaChaseLeash;
     bool coaBodyPullGuard;
+    bool coaReachPathGuard;
+    bool coaAvoidLava = true;           // AiPlayerbot.CoaAvoidLava.Enable
+    bool coaBusyBotsKeepPlace = true;   // AiPlayerbot.CoaBusyBotsKeepPlace.Enable
+    bool coaUpkeepInTurn = true;        // AiPlayerbot.CoaUpkeepInTurn.Enable
     bool coaKeepTargetOutOfSight;
     bool coaFocusRunners;
     bool coaStickyTarget;
@@ -486,6 +496,7 @@ public:
     bool coaArenaPurge;
     bool coaBossKnowledge;
     bool coaRecruitSameFaction;
+    bool coaRecruitKeepRealGuildBots = true;  // AiPlayerbot.CoaRecruit.KeepRealGuildBots
     uint32 coaThreatHold;
     uint32 coaTankThreatBonus;
     bool coaAttackLoop;
@@ -546,6 +557,9 @@ public:
     uint32 randomBotArenaTeam2v2Count;
     uint32 randomBotArenaTeam3v3Count;
     uint32 randomBotArenaTeam5v5Count;
+    bool randomBotArenaPairing;
+    uint32 randomBotArenaPct;
+    uint32 randomBotArenaMaxPctOfLevel60;
     bool deleteRandomBotArenaTeams;
 
     uint32 selfBotLevel;
@@ -764,6 +778,8 @@ public:
     bool coaSelfFoundRollLog = false;  // AiPlayerbot.CoaSelfFound.RollLog: each bot vote and simulated-dungeon gift logged  // AiPlayerbot.CoaSelfFound.StarterWeapon: once, for a bot with none
     bool coaMute = true;       // AiPlayerbot.CoaMute.Enable: the addon's Mute button (CoaBotMute)
     bool coaGiveToAlt = true;  // AiPlayerbot.CoaGiveToAlt.Enable: "give" an item from an alt to another (CoaAltGive)
+    bool coaLongAbsentFirst = true;  // AiPlayerbot.CoaLongAbsentFirst.Enable: a start's draw, bots away for 10 days
+    bool coaStatWeights = true;  // AiPlayerbot.CoaStatWeights.Enable: "weights", a player's stat weights for an alt
     bool coaTrust = true;      // AiPlayerbot.CoaTrust.Enable: the trust of a player in his bots (CoaTrust)
     uint32 coaTrustKill = 1;        // AiPlayerbot.CoaTrust.Kill: points for a monster killed together
     uint32 coaTrustBoss = 25;       // AiPlayerbot.CoaTrust.Boss: for a boss outside a raid
@@ -772,6 +788,9 @@ public:
     bool coaLiveCitySquares = true;        // AiPlayerbot.CoaLive.City.Squares: bots on the capitals' squares (3.2.2)
     uint32 coaLiveCitySquareMaxBots = 3;   // AiPlayerbot.CoaLive.City.SquareMaxBots: at most this many on one (1 to 3)
     uint32 coaLivePvpStatsKeepDays = 30;  // AiPlayerbot.CoaLive.PvpStatsKeepDays: battleground stats kept (0: never purged)
+    // AiPlayerbot.CoaLfgRoleMinGear (CoA Live): pieces a random bot from level 10 must wear (nine armor slots and the main
+    // hand) to queue on its own as tank or healer; else it queues as a damage dealer. 0: no check.
+    uint32 coaLfgRoleMinGear = 3;
     bool coaLfgRolePriority = true;  // AiPlayerbot.CoaLfgRolePriority: a bot of the missing role queues first (3.2.1)
     uint32 coaLiveStrandedMinutes = 10;  // AiPlayerbot.CoaLive.StrandedMinutes: a stranded random bot freed (3.3.1)
     bool coaLiveLootNeedRecipe = true;  // AiPlayerbot.CoaLive.LootNeedRecipe: Need on a recipe it can learn (3.3.1)
@@ -800,6 +819,7 @@ public:
     bool coaLiveNecromancerMinionsNeedPlayer = true;  // AiPlayerbot.CoaLive.NecromancerMinionsNeedPlayer
     uint32 coaLiveNecromancerMinions = 1;  // AiPlayerbot.CoaLive.NecromancerMinions: Skeletal Warriors raised between fights
     bool coaLiveDungeonSellGrey = true;    // AiPlayerbot.CoaLive.DungeonSellGrey: a random bot sells its greys entering a dungeon (3.5.1)
+    bool coaLiveRetreatPullGuard = true;   // AiPlayerbot.CoaLive.RetreatPullGuard: a grouped non-tank backs away without crossing an idle pack (3.5.3)
     // ---- end of CoA Live ----
 
     // ---- CoA World (LoadCoaWorldConfig, CoaWorldConfig.cpp) ----
@@ -812,6 +832,9 @@ public:
     float coaRpgTargetSearchDistance = 75.0f;
     // AiPlayerbot.CoaWorld.SmartScalePercentile: SmartScale reads this percentile of the last ticks (100: the slowest).
     uint8 coaSmartScalePercentile = 100;
+    // AiPlayerbot.CoaWorld.LfgBotLevelWindow: levels around the queued players a bot joins at (0: 2, then 5 after
+    // 2 minutes; -1: any level the dungeon takes). CoaWorldLfgLevelRules::Window.
+    int32 coaLfgBotLevelWindow = 0;
     // ---- end of CoA World ----
 
     // ---- CoA Economy (LoadCoaEconomyConfig, CoaEconomyConfig.cpp) ----
@@ -850,10 +873,31 @@ public:
     bool coaCombatSunkenTempleEnable = false;
     // Telegraphs (Targorr): leave a listed ground marker that announces a hit. New everywhere, Dungeon Clear runs too.
     bool coaCombatTelegraphEnable = false;
+    // Fight cues: walk off with a bomb, gather on a shared hit, leave a boss that hits all around it.
+    bool coaCombatFightCuesEnable = false;
+    // One switch for each boss rule, off until the bench has seen it work (conf/playerbots.conf.dist).
+    bool coaCombatKillFirstEnable = false;
+    bool coaCombatBossPoolsEnable = false;
+    bool coaCombatKillOrderEnable = false;
+    bool coaCombatGreenchEnable = false;
+    bool coaCombatBlackrockCavernsEnable = true;  // on by default, unlike the other boss rules
+    bool coaCombatBuruEggsEnable = false;
+    bool coaCombatBasalthaneEnable = false;
+    bool coaCombatWakingTearsEnable = false;
+    bool coaCombatWorldBossShrinesEnable = false;
+    bool coaCombatWorldBossesEnable = false;
+    bool coaCombatAtalzulEnable = true;
+    // A bot looks at a player's cast for a moment before it interrupts it (CoaPvpReactionRule.h).
+    bool coaCombatPvpReactionEnable = false;
+    // Melee specials held on a creature that answers each of them (Mr. Smite, heroic and mythic).
+    bool coaCombatCounterHoldEnable = false;
     // Pursuit stop: no chase of a fleeing mob beyond 20 yd from the tank. New everywhere, Dungeon Clear runs too.
+    bool coaCombatQuietWayEnable = false;
     bool coaCombatPursuitStopEnable = false;
     // Off-tank: a second tank takes the loose adds and never taunts what another tank holds.
     bool coaCombatOffTankEnable = false;
+    // Manastorm affixes: the bots leave the marked ground and mind the reflecting creatures.
+    bool coaCombatManastormEnable = false;
     // Gear score: item set bonuses and raid tokens count in the choice of gear (CoaGearScore).
     bool coaCombatGearScoreEnable = false;
     // At LootNeedRollLevel 2, how long a bot that wants an item waits for the real players to vote first (ms).
@@ -864,6 +908,7 @@ public:
     bool coaCombatBlackwingLairEnable = false;
     // Lot 7: the session's Zul'Gurub fixes (Mandokir's gaze, Hakkar's heart and siphon, kill orders; docs/ZG-ETAT-3.0.md).
     bool coaCombatZulGurubEnable = false;
+    bool coaCombatZulGurubHakkarSonsEnable = false;
     // Lot 7: the session's Ahn'Qiraj fixes, AQ20 and AQ40 (Buru, Ossirian, Sartura; docs/AQ-ETAT-3.0.md).
     bool coaCombatAhnQirajEnable = false;
     // Loot Need refined: Need kept only for an upgrade of at least this many percent over the piece worn (0: off),

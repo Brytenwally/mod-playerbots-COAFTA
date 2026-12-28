@@ -31,7 +31,8 @@ struct BattlegroundInfo
     uint32 skirmishArenaInstanceCount = 0;
     uint32 minLevel = 0;
     uint32 maxLevel = 0;
-    uint32 activeRatedArenaQueue = 0;     // 0 = Inactive, 1 = Active
+    uint32 activeRatedArenaQueue = 0;     // matches worth of teams that may wait (AiPlayerbot.RandomBotArenaPairing = 0)
+    bool ratedArenaPlayerWaits = false;   // in the queue, not in a match nor invited to one
     uint32 activeSkirmishArenaQueue = 0;  // 0 = Inactive, 1 = Active
     uint32 activeBgQueue = 0;             // 0 = Inactive, 1 = Active
 
@@ -170,8 +171,15 @@ public:
     uint32 CoaCurrentBotCount() const { return uint32(currentBots.size()); }
     // Builds a bot at the level and role of its place in the pool.
     void CoaBuildPoolBot(Player* bot);
+    // CoA World, Guilds.PlayerGuildOnline: offline random bot `in` takes the place of online bot `out` (bot count
+    // unchanged). False if either one does not fit.
+    bool CoaSwapBot(uint32 in, uint32 out);
     // CoA World, population: the accounts AddRandomBots logs in (RNDbot type, not AddClass).
     std::vector<uint32> const& CoaLoginAccounts() const { return rndBotTypeAccounts; }
+    // CoA World, population: this bot is, or is about to be, in the world.
+    bool CoaIsBotActive(uint32 bot);
+    // CoA World, population: this character is deleted; its events (playerbots_random_bots, cache) go.
+    void CoaForgetBot(uint32 bot);
     bool IsRandomBot(ObjectGuid::LowType bot);
     bool IsAddclassBot(Player* bot);
     bool IsAddclassBot(ObjectGuid::LowType bot);
@@ -239,6 +247,7 @@ public:
     // bank, where nothing sells, equips or destroys it. Prepare makes the PvP set, at the rating's tier.
     void CoaPrepareArenaGear(Player* bot);
     void CoaWearArenaGear(Player* bot);
+    void CoaReportWeightRegear();
     void Remove(Player* bot);
     ObjectGuid GetBattleMasterGUID(Player* bot, BattlegroundTypeId bgTypeId);
     CreatureData const* GetCreatureDataByEntry(uint32 entry);
@@ -266,7 +275,7 @@ public:
     std::unordered_map<ObjectGuid, std::pair<uint32, bool>> ratedSoloFallbacks;
     // Last needs line of each rated solo queue and bracket: when, and what it said.
     std::unordered_map<uint32, std::pair<time_t, std::string>> ratedSoloNeedsLogged;
-    void KeepArenaCaptainsOnline();
+    void KeepArenaTeamsOnline();
     void CheckLfgQueue();
     void CheckPlayers();
     void LogBattlegroundInfo();
@@ -354,7 +363,7 @@ public:
     void RequestBgCheck() { BgCheckTimer = time(nullptr) - 36; }
 
 private:
-    time_t ArenaCaptainCheckTimer = 0;
+    time_t ArenaTeamCheckTimer = 0;
     time_t LfgCheckTimer;
     time_t PlayersCheckTimer;
     time_t RealPlayerLastTimeSeen = 0;

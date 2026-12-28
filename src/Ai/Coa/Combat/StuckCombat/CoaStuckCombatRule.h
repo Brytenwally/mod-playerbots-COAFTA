@@ -51,6 +51,35 @@ namespace CoaStuckCombatRule
         return isCreature && isTrigger;
     }
 
+    // What a member of the group (a player, a bot or a pet) is really fighting: alive, not on its way home, near it and
+    // in its sight. An enemy nobody can see holds nobody: else a whole group held by one would wait on itself for good.
+    inline bool IsRealOpponent(bool alive, bool evading, float dist, bool seen)
+    {
+        return alive && !evading && dist <= ENGAGEMENT_RADIUS && seen;
+    }
+
+    // Is this holder one the bot can take for near? Seen, or a short walk away: a healer behind a pillar does not see
+    // the enemy it stands 5 yd from, and is no less in the fight.
+    inline bool IsHolderAtHand(bool seen, bool walkable, float walkDist)
+    {
+        return seen || (walkable && walkDist <= ENGAGE_RANGE);
+    }
+
+    // A boss that holds the bot counts as a fight in a raid only. In a five-man dungeon it is a holder like another:
+    // one that nobody sees, further than ENGAGE_RANGE and coming no closer, held the whole group for good (Jandice
+    // Barov under the floor, Cookie). While a member really fights it, `groupFights` keeps the others in.
+    inline bool IsHeldByRaidBoss(bool boss, bool fiveManDungeon)
+    {
+        return boss && !fiveManDungeon;
+    }
+
+    // The bot reads as stuck, but nobody leaves a fight the group is in: a healer far from a boss the tank holds has no
+    // attacker, no victim, and a holder that does not close.
+    inline bool IsStuckAlone(bool phantom, bool bossFight, bool groupFights)
+    {
+        return phantom && !bossFight && !groupFights;
+    }
+
     // The streak clock. `sinceMs` is the caller's latch (0 = not streaking): armed on the first phantom tick, cleared
     // the instant the phantom state breaks, so a one-tick gap never trips it. True once the phantom state has held for
     // `timeoutMs` without a break. `timeoutMs` 0 switches it off.
@@ -65,6 +94,16 @@ namespace CoaStuckCombatRule
             sinceMs = now ? now : 1;  // 0 means "not armed"
         // False on the arming tick at ms 0 and on a backward clock step: no time has elapsed yet.
         return now >= sinceMs && (now - sinceMs) >= timeoutMs;
+    }
+
+    // The trigger is read once a second, and only while the bot's engine carries it. After a longer silence the bot was
+    // on the combat engine, fighting for all we know: the streak from before must not free it at once on its return.
+    inline constexpr std::uint32_t MAX_READ_GAP_MS = 3000;
+
+    // `lastReadMs` is the previous read (0 = none). A backward clock step counts as a silence.
+    inline bool IsStreakStale(std::uint32_t now, std::uint32_t lastReadMs)
+    {
+        return lastReadMs != 0 && now - lastReadMs > MAX_READ_GAP_MS;
     }
 
     // Closing-distance watch over the nearest legitimate holder. The first sample arms it and counts as closing; after

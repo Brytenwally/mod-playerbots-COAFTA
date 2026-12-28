@@ -67,6 +67,13 @@ void CoaBreathGuard::Tick(uint32 diffMs)
         if (tank && !tank->IsUnderWater())
             LastDrySpot[tank->GetGUID()] = tank->GetPosition();
 
+        // A player's own character is never teleported, even run as a bot; its dry spots still serve the others.
+        if (IsSelfBot(bot))
+        {
+            UnderWaterMs.erase(guid);
+            continue;
+        }
+
         uint32& ms = UnderWaterMs[guid];
         if (!CoaBreathRule::Step(ms, diffMs, bot->IsUnderWater(), bot->IsInCombat()))
             continue;
@@ -81,7 +88,7 @@ void CoaBreathGuard::Tick(uint32 diffMs)
 
         bot->GetMotionMaster()->Clear();
         bot->NearTeleportTo(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(), bot->GetOrientation());
-        LOG_DEBUG("playerbots", "[coa combat:{}] breath guard: {}s under water out of combat, brought up",
+        LOG_DEBUG("playerbots.coa", "[coa combat:{}] breath guard: {}s or more under water, brought up",
                   bot->GetName(), CoaBreathRule::UNDER_WATER_LIMIT_MS / 1000);
     }
 }

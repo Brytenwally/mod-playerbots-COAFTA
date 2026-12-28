@@ -56,6 +56,22 @@ bool ZulGurubMoveToBossFlankAction::Execute(Event /*event*/)
 
 // ---- CoA Combat (lot 7, docs/ZG-ETAT-3.0.md) ----
 
+std::vector<uint32> HakkarMarkAction::GetAddEntries()
+{
+    uint32 const son = static_cast<uint32>(ZulGurubNpcs::NPC_SON_OF_HAKKAR);
+    SonsTurn const turn = HakkarSonsTurn(botAI, bot);
+    std::vector<uint32> order;
+    if (turn == SonsTurn::First)
+        order.push_back(son);
+    // CoA Combat (HK1): the heart the CoA script summons (92005), with the fixes on.
+    if (ZgCoaFixesOn())
+        order.push_back(NPC_COA_HEART_OF_HAKKAR_SCRIPT);
+    order.push_back(static_cast<uint32>(ZulGurubNpcs::NPC_COA_HEART_OF_HAKKAR));
+    if (turn == SonsTurn::AfterHeart)
+        order.push_back(son);
+    return order;
+}
+
 bool HakkarMoveToSiphonPoolAction::Execute(Event /*event*/)
 {
     DynamicObject* pool = FindPoisonPool(bot, 60.0f);
@@ -63,6 +79,15 @@ bool HakkarMoveToSiphonPoolAction::Execute(Event /*event*/)
         return false;
     return MoveTo(bot->GetMapId(), pool->GetPositionX(), pool->GetPositionY(), pool->GetPositionZ(), false, false,
                   false, true, MovementPriority::MOVEMENT_FORCED);
+}
+
+bool JindoWalkToTotemAction::Execute(Event /*event*/)
+{
+    Unit* const target = HiddenJindoTarget(botAI, bot);
+    if (!target)
+        return false;
+    return MoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), false,
+                  false, false, false, MovementPriority::MOVEMENT_COMBAT);
 }
 
 bool GrilekPreyRunAction::Execute(Event /*event*/)

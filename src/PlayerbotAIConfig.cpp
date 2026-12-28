@@ -5,9 +5,11 @@
  */
 
 #include "CoaBotPool.h"
+#include "CoaPlayerGuilds.h"
 #include "CoaPopulationRules.h"
 #include "PlayerbotAIConfig.h"
 #include "BisListMgr.h"
+#include "CoaArenaRules.h"
 #include "CoaBotNames.h"
 #include "CoaBotRaces.h"
 #include "CoaLive.h"
@@ -483,12 +485,17 @@ bool PlayerbotAIConfig::Initialize()
     randomBotAutoJoinBGABCount = sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotAutoJoinBGABCount", 1);
     randomBotAutoJoinBGAVCount = sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotAutoJoinBGAVCount", 0);
     randomBotAutoJoinBGEYCount = sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotAutoJoinBGEYCount", 1);
+    randomBotAutoJoinAkhenBrackets =
+        sConfigMgr->GetOption<std::string>("AiPlayerbot.RandomBotAutoJoinAkhenBrackets", "5", false);
+    randomBotAutoJoinBGAkhenCount = sConfigMgr->GetOption<uint32>("AiPlayerbot.RandomBotAutoJoinBGAkhenCount", 1, false);
+    randomBotAutoJoinBGMaxSharePct =
+        std::min<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.RandomBotAutoJoinBGMaxSharePct", 40, false), 100);
     randomBotAutoJoinBGICCount = sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotAutoJoinBGICCount", 0);
 
     randomBotAutoJoinBGRatedArena2v2Count =
-        sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotAutoJoinBGRatedArena2v2Count", 0);
+        sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotAutoJoinBGRatedArena2v2Count", CoaArenaRules::DEFAULT_2V2);
     randomBotAutoJoinBGRatedArena3v3Count =
-        sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotAutoJoinBGRatedArena3v3Count", 0);
+        sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotAutoJoinBGRatedArena3v3Count", CoaArenaRules::DEFAULT_3V3);
     randomBotAutoJoinBGRatedArena5v5Count =
         sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotAutoJoinBGRatedArena5v5Count", 0);
     logInGroupOnly = sConfigMgr->GetOption<bool>("AiPlayerbot.LogInGroupOnly", true);
@@ -876,6 +883,7 @@ bool PlayerbotAIConfig::Initialize()
     coaSpecRotations = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaSpecRotations", true);
     coaHealerManaReserve = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaHealerManaReserve", 35);
     coaCasterManaReserve = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaCasterManaReserve", 15);
+    coaHealerHeavyAttackPct = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaHealerHeavyAttackPct", 15);
     coaGroupTelemetry = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaGroupTelemetry", false);
     coaGroupTelemetryRaids = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaGroupTelemetryRaids", false);
     coaLogTargets = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLogTargets", 0);
@@ -889,6 +897,10 @@ bool PlayerbotAIConfig::Initialize()
     coaPlayersReplaceBotsMin = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaPlayersReplaceBotsMin", 0, false);
     coaChaseLeash = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaChaseLeash", true, false);
     coaBodyPullGuard = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaBodyPullGuard", true, false);
+    coaReachPathGuard = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaReachPathGuard.Enable", false, false);
+    coaAvoidLava = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaAvoidLava.Enable", true, false);
+    coaBusyBotsKeepPlace = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaBusyBotsKeepPlace.Enable", true, false);
+    coaUpkeepInTurn = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaUpkeepInTurn.Enable", true, false);
     coaKeepTargetOutOfSight = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaKeepTargetOutOfSight", true, false);
     coaFocusRunners = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaFocusRunners", true, false);
     coaStickyTarget = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaStickyTarget", true, false);
@@ -930,6 +942,8 @@ bool PlayerbotAIConfig::Initialize()
     coaArenaPurge = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaArenaPurge", true, false);
     coaBossKnowledge = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaBossKnowledge", true);
     coaRecruitSameFaction = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaRecruitSameFaction", true);
+    coaRecruitKeepRealGuildBots =
+        sConfigMgr->GetOption<bool>("AiPlayerbot.CoaRecruit.KeepRealGuildBots", true, false);
     coaThreatHold = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaThreatHold", 90);
     coaTankThreatBonus = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaTankThreatBonus", 0);
     coaAttackLoop = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaAttackLoop", true);
@@ -1009,8 +1023,14 @@ bool PlayerbotAIConfig::Initialize()
     standOffObjects = sConfigMgr->GetOption<bool>("AiPlayerbot.StandOffObjects", true);
 
     // arena
-    randomBotArenaTeam2v2Count = sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotArenaTeam2v2Count", 10);
-    randomBotArenaTeam3v3Count = sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotArenaTeam3v3Count", 10);
+    randomBotArenaTeam2v2Count =  // -1: CoaArenaRules::TEAMS_BY_SHARE
+        std::max(sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotArenaTeam2v2Count", -1), -1);
+    randomBotArenaTeam3v3Count =  // -1: CoaArenaRules::TEAMS_BY_SHARE
+        std::max(sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotArenaTeam3v3Count", -1), -1);
+    randomBotArenaPairing = sConfigMgr->GetOption<bool>("AiPlayerbot.RandomBotArenaPairing", true);
+    randomBotArenaPct = std::min<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.RandomBotArenaPct", 4), 100);
+    randomBotArenaMaxPctOfLevel60 =
+        std::min<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.RandomBotArenaMaxPctOfLevel60", 15), 100);
     randomBotArenaTeam5v5Count = sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotArenaTeam5v5Count", 0);
     deleteRandomBotArenaTeams = sConfigMgr->GetOption<bool>("AiPlayerbot.DeleteRandomBotArenaTeams", false);
     randomBotArenaTeamMaxRating = sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotArenaTeamMaxRating", 2200);
@@ -1069,6 +1089,7 @@ bool PlayerbotAIConfig::Initialize()
         {
             return true;
         }
+        CoaPlayerGuilds::Init();  // knows a player's character from a bot's by the accounts just read
         ApplyCoaBotSurnames();
 
         // Assign account types after accounts are created
@@ -1262,7 +1283,7 @@ void PlayerbotAIConfig::LoadRandomBotLevelConfig()
 
 bool PlayerbotAIConfig::IsInRandomAccountList(uint32 id)
 {
-    return find(randomBotAccounts.begin(), randomBotAccounts.end(), id) != randomBotAccounts.end();
+    return randomBotAccountSet.contains(id);
 }
 
 void PlayerbotAIConfig::LoadGuildBankDepositItems(std::string const& value)

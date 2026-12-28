@@ -14,6 +14,8 @@
 
 #include "CellImpl.h"
 #include "CoaHazardRegistry.h"
+#include "CoaManastormZones.h"
+#include "CoaManastormZonesRule.h"
 #include "DynamicObject.h"
 #include "GameObject.h"
 #include "GridNotifiers.h"
@@ -23,20 +25,37 @@
 
 namespace
 {
+    // A row of the boss pools counts only with its switch on.
+    bool InUse(uint32 mapId, uint32 id)
+    {
+        return sPlayerbotAIConfig.coaCombatBossPoolsEnable || !CoaHazardRegistry::IsBossPool(mapId, id);
+    }
+
+    bool Registered(Unit const* u, bool manastorm)
+    {
+        if (CoaHazardRegistry::Find(u->GetMapId(), u->GetEntry()))
+            return InUse(u->GetMapId(), u->GetEntry());
+        return manastorm && CoaManastormZonesRule::Find(u->GetEntry());
+    }
+
     float HazardRange() { return sPlayerbotAIConfig.sightDistance; }
 
     struct RegisteredHazardInRangeCheck
     {
-        RegisteredHazardInRangeCheck(WorldObject const* source, float range) : _source(source), _range(range) {}
+        RegisteredHazardInRangeCheck(WorldObject const* source, float range, bool manastorm)
+            : _source(source), _range(range), _manastorm(manastorm)
+        {
+        }
 
         bool operator()(Unit* u) const
         {
-            return u && u->IsCreature() && CoaHazardRegistry::Find(u->GetMapId(), u->GetEntry()) != nullptr &&
-                   u->IsAlive() && _source->IsWithinDistInMap(u, _range);
+            return u && u->IsCreature() && Registered(u, _manastorm) && u->IsAlive() &&
+                   _source->IsWithinDistInMap(u, _range);
         }
 
         WorldObject const* _source;
         float _range;
+        bool _manastorm;
     };
 
     struct AnyDynamicObjectInRangeCheck
@@ -61,17 +80,18 @@ CoaHazardsValue::CoaHazardsValue(PlayerbotAI* botAI)
 
 void CoaHazardsValue::FindUnits(std::list<Unit*>& targets)
 {
-    if (!CoaHazardRegistry::HasEmitters(bot->GetMapId()))
+    bool const manastorm = CoaManastormZones::InUse(bot);
+    if (!manastorm && !CoaHazardRegistry::HasEmitters(bot->GetMapId(), sPlayerbotAIConfig.coaCombatBossPoolsEnable))
         return;
 
-    RegisteredHazardInRangeCheck check(bot, range);
+    RegisteredHazardInRangeCheck check(bot, range, manastorm);
     Acore::UnitListSearcher<RegisteredHazardInRangeCheck> searcher(bot, targets, check);
     Cell::VisitObjects(bot, searcher, range);
 }
 
 bool CoaHazardsValue::AcceptUnit(Unit* unit)
 {
-    return unit && unit->IsCreature() && CoaHazardRegistry::Find(unit->GetMapId(), unit->GetEntry()) != nullptr;
+    return unit && unit->IsCreature() && Registered(unit, CoaManastormZones::InUse(bot));
 }
 
 CoaGroundHazardsValue::CoaGroundHazardsValue(PlayerbotAI* botAI)
@@ -82,7 +102,8 @@ CoaGroundHazardsValue::CoaGroundHazardsValue(PlayerbotAI* botAI)
 GuidVector CoaGroundHazardsValue::Calculate()
 {
     GuidVector results;
-    if (!CoaGroupTank::GuardScope(bot) || !CoaHazardRegistry::HasGroundHazards(bot->GetMapId()))
+    if (!CoaGroupTank::GuardScope(bot) ||
+        !CoaHazardRegistry::HasGroundHazards(bot->GetMapId(), sPlayerbotAIConfig.coaCombatBossPoolsEnable))
         return results;
 
     std::list<WorldObject*> found;
@@ -97,7 +118,12 @@ GuidVector CoaGroundHazardsValue::Calculate()
             continue;
 
         DynamicObject* dynObj = obj->ToDynObject();
-        if (!dynObj || !CoaHazardRegistry::FindGround(bot->GetMapId(), dynObj->GetSpellId()))
+        if (!dynObj || !CoaHazardRegistry::FindGround(bot->GetMapId(), dynObj->GetSpellId()) ||
+            !InUse(bot->GetMapId(), dynObj->GetSpellId()))
+            continue;
+
+        if (bot->GetMap()->GetDifficulty() == DUNGEON_DIFFICULTY_NORMAL &&
+            CoaHazardRegistry::SparesNormal(bot->GetMapId(), dynObj->GetSpellId()))
             continue;
 
         results.push_back(dynObj->GetGUID());

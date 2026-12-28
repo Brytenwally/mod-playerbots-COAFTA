@@ -17,13 +17,14 @@ namespace CoaWorldDungeonSimRules
 {
 constexpr uint32_t BOTS_PER_GROUP = 250;  // 3.2.3: one simulated group a side for every 250 bots online
 constexpr uint32_t MAX_GROUPS = 10;
+constexpr uint32_t MAX_GROUPS_SET = 40;  // when GroupsPerFaction is set by hand: 200 bots a side
 
 // Runs a side may have going at once: the configured count (1 to 10), or with 0 one for every 250 bots online, at
 // least 1 (500 bots = 2, 1 000 = 4, 2 000 = 8).
 inline uint32_t GroupsPerFaction(uint32_t configured, uint32_t botsOnline)
 {
     if (configured)
-        return std::min(configured, MAX_GROUPS);
+        return std::min(configured, MAX_GROUPS_SET);
     return std::clamp<uint32_t>(botsOnline / BOTS_PER_GROUP, 1, MAX_GROUPS);
 }
 
@@ -43,25 +44,80 @@ struct TierMember
     uint32_t wornItemLevel;
 };
 
-// The tier of a group: all of level 60, and the worst geared of them at heroicMin, or mythicMin (0: never).
+// The tier of a group: all of level 60, the worst geared of them at heroicMin; mythic when, besides, the group's mean
+// reaches mythicMin (0: never).
 // 52: most of the 15 pieces in the blues of the normal 60 dungeons and of the honor vendors (item level 57 to 63),
-// a few still from leveling; 61: the item level of the heroic epics, so mythic once the group wears heroic loot.
+// a few still from leveling. 58 (3.5.3, was "the worst member at 61"): the heroic epics are item level 61, so a group
+// whose worst member had to wear 61 already wore the best a dungeon gives; mythic never came (Malfurion 19/12: 47
+// level 60 of 1101 at 61, none of the runs mythic, the bots stuck at the heroic epics). The mean at 58 is half the
+// level 60 of the realms (590 of 1101), so mythic and its item level 64 come with the heroic gear.
+constexpr uint32_t MYTHIC_LOWEST_GAP = 4;  // a mythic group's worst member: at most this below mythicMin
 inline SimTier GroupTier(std::vector<TierMember> const& group, uint32_t heroicMin, uint32_t mythicMin)
 {
     if (group.empty())
         return SIM_NORMAL;
     uint32_t lowest = UINT32_MAX;
+    uint32_t sum = 0;
     for (TierMember const& m : group)
     {
         if (m.level < SIM_TIER_LEVEL)
             return SIM_NORMAL;
         lowest = std::min(lowest, m.wornItemLevel);
+        sum += m.wornItemLevel;
     }
-    if (mythicMin && lowest >= mythicMin)
+    if (!heroicMin || lowest < heroicMin)
+        return SIM_NORMAL;
+    // And none far below the others: a member at 52 among four at 61 took the largest share of their mythic loot.
+    if (mythicMin && sum / uint32_t(group.size()) >= mythicMin && lowest + MYTHIC_LOWEST_GAP >= mythicMin)
         return SIM_MYTHIC;
-    if (heroicMin && lowest >= heroicMin)
-        return SIM_HEROIC;
-    return SIM_NORMAL;
+    return SIM_HEROIC;
+}
+
+// Level 60 groups a side runs at once so that its level 60 do runsPerDay runs a day (3.5.3; Malfurion 19/12: 4 groups
+// a side and a start every 10 minutes, 0.8 run a day for a level 60): seats a day over the seats a group gives in a
+// day, rounded up; and never more than awayPct % of the side's level 60 online away in a dungeon at once (the world
+// keeps its level 60: 12 % of 550 = 66 bots, 13 groups), at most MAX_LEVEL60_GROUPS. 0 when off or no level 60.
+constexpr uint32_t LEVEL60_RUN_MINUTES = 60;  // a heroic run: the median clear 125 %, the gathering and the return
+constexpr uint32_t MAX_LEVEL60_GROUPS = 20;
+constexpr uint32_t LEVEL60_START_SECONDS = 120;  // between two starts while the level 60 are short of their runs
+inline uint32_t Level60Groups(uint32_t level60Online, uint32_t runsPerDay, uint32_t awayPct)
+{
+    if (!runsPerDay || !level60Online)
+        return 0;
+    uint64_t const seats = uint64_t(level60Online) * runsPerDay * LEVEL60_RUN_MINUTES;
+    uint64_t const perGroup = 5ull * 24 * 60;
+    uint64_t const away = uint64_t(level60Online) * awayPct / 100 / 5;
+    return uint32_t(std::min<uint64_t>({ (seats + perGroup - 1) / perGroup, away, uint64_t(awayPct > 25 ? 2 * MAX_LEVEL60_GROUPS : MAX_LEVEL60_GROUPS) }));
+}
+
+// The level 60 of a run (3.5.3): those with the fewest runs today first, so every level 60 gets its runs and not the
+// best geared alone; then by gear in bands of 3 item levels, the best first, so the geared go mythic together; then the
+// nearest to the door.
+inline uint32_t GearBand(uint32_t wornItemLevel) { return wornItemLevel / 3; }
+
+// The bosses a run kills: all of a dungeon with at most maxBosses of them, else between 4 (or maxBosses if lower) and
+// maxBosses, roll picking within (0 to the span); maxBosses 0: all, a full clear as a player group does. Each boss
+// gives its own loot table (about one green or better piece per boss in the level 60 dungeons).
+inline uint32_t BossesKilled(uint32_t bosses, uint32_t maxBosses, uint32_t roll)
+{
+    if (!maxBosses || bosses <= maxBosses)
+        return bosses;
+    uint32_t const low = std::min<uint32_t>(4, maxBosses);
+    return low + roll % (maxBosses - low + 1);
+}
+struct PickKey
+{
+    uint32_t runsToday;
+    uint32_t band;
+    float distance;
+};
+inline bool PickBefore(PickKey const& a, PickKey const& b)
+{
+    if (a.runsToday != b.runsToday)
+        return a.runsToday < b.runsToday;
+    if (a.band != b.band)
+        return a.band > b.band;
+    return a.distance < b.distance;
 }
 
 // The tier a run may take on this realm: heroic and mythic only once the realm's release stage has opened them to the

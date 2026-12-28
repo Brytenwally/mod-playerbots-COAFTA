@@ -1,6 +1,6 @@
 # SquidBots on From The Ashes (FTA)
 
-SquidBots (the Conquest of Azeroth playerbots, version 3.5.2) adapted to the FTA core. Built in `modules/mod-playerbots`
+SquidBots (the Conquest of Azeroth playerbots, version 3.7.0) adapted to the FTA core. Built in `modules/mod-playerbots`
 of [AzerothCore_FTA](https://github.com/Brytenwally/AzerothCore_FTA), next to
 [COA-classes-FTA](https://github.com/Brytenwally/COA-classes-FTA) in `modules/mod-coa-classes`, which it needs (the
 CoA talents, specs and class data headers). It replaces mod-playerbots-FTA, the first port, in the builds.
@@ -33,7 +33,7 @@ that a new SquidBots version merges.
 - **Bot login**: query holders run from `PlayerbotHolder::UpdatePendingLogins` (world thread). A bot session is a session
   without a socket (`WorldSession::IsBot`).
 - **CoA realm modes FTA does not have**: `CoaWildcard.cpp` and `CoaReborn.cpp` are upstream's behind `__has_include`,
-  with neutral answers at their end; `src/Ai/Coa/CoaCoreGaps.h` holds the small ones (Bloodforged items, item scaling,
+  and `CoaBotItemRecovery.cpp`, with neutral answers at their end; `src/Ai/Coa/CoaCoreGaps.h` holds the small ones (Bloodforged items, item scaling,
   release stages, 1v1 arena). No rulesets (High Risk), Manastorm, rated solo arena, seasonal battlegrounds.
 - **Bot looks**: FTA's `CharSections` fields; facial hair comes from `CharacterFacialHairStyles.dbc`.
 - **Moved spells**: FTA's ids win over CoA's, so 2,659 CoA spells have a new id (COA-classes-FTA,
@@ -45,8 +45,30 @@ that a new SquidBots version merges.
 - **Defaults**: auction house bot off (FTA runs mod-auctionator; only one may run), zone channel 1, world channel
   `World`. Top level 70 (FTA's; CoA's is 60): random bots, gear limit 125, battleground and
   arena brackets of level 70. Unchanged: 500 bots, CoA classes only, AI chat (CoaMind) off.
+- **Invited bots always join** (the owner's rule: any bot of the player's faction accepts). Upstream lets a bot that keeps
+  its gear for a real guild (`CoaRecruit.KeepRealGuildBots`) decline when its level doesn't suit the Dungeon Finder; here
+  it joins as it is (`CoaPrepareInvitedBot`).
+- **Evening raids** (`CoaWorld.RaidSim`) off: they send level 60 bots to Molten Core, FTA's go to 70.
 - Not ported: item origin notes for master loot and mail, fall damage before absorbs.
 - Dungeon Clear (`mod-dungeon-clear`) is a separate optional module; without it the log says so at startup.
+
+## Merging upstream
+
+Last merged: `Zyth45/mod-playerbots`, branch `coa`, at 462adbc (3.7.0), 2026-12-28. The history is shared, so it is a plain merge:
+`git fetch https://github.com/Zyth45/mod-playerbots coa:refs/remotes/up/coa && git merge --no-commit up/coa`. Then:
+
+1. Conflicts: ours is in the places marked `FTA` and wherever `CoaBotPool` is asked. Upstream's own systems for the same job
+   must stand down while the pool is on (3.7.0: `CoaArenaPairing::Update`, `TeamMayQueue`, `KeepArenaTeamsOnline`,
+   `CoaSwapBot`): look for new ones that log bots in or out, or change level, gear or arena teams.
+2. New numbers in added lines against `docs/spell-id-remap.tsv` of COA-classes-FTA (stat weights, comments).
+3. What a new file usually misses here: `#include "PlayerbotsDatabase.h"`, `CLASS_HERO`, `IsHeadlessBot` (`IsHeadless`), the
+   last argument of `WorldSession`'s constructor, headers of CoA's core (`Ascension*.h`: `__has_include` or a stand-in).
+   A merged file without a conflict can still fail: compile all of `src`, not only the conflicts.
+4. New tables: the code must create or look them up itself (servers here run without automatic SQL updates).
+5. New SQL: on an empty database and on one of the last version, both twice, with `--default-character-set=utf8mb4`
+   (without it the rotation files 1.8 to 2.0 stop with "wrong checksum"); both must end with the same sum of
+   `CRC32(CONCAT(name,idx,action_line))` in `playerbots_custom_strategy`.
+6. All `tests/*.cpp` (compiled by absolute path: some read the sources), `wincheck.py`, new defaults for level 60.
 
 ## The bot pool (2026-12-26, not yet tried in game)
 

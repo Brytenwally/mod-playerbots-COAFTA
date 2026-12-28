@@ -8,6 +8,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Strategy.h"
+#include "ZGHelpers.h"
 
 namespace
 {
@@ -278,9 +279,20 @@ protected:
 Unit* DpsTargetValue::Calculate()
 {
     GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget);
+    if (Unit* jindo = ZulGurubHelpers::JindoTargetBeforeMark(botAI, bot))
+        return jindo;
+
     Unit* rti = RtiTargetValue::Calculate();
     if (rti && (!sPlayerbotAIConfig.coaExclusionsEverywhere || exclusions.find(rti->GetGUID()) == exclusions.end()))
         return rti;
+
+    // Jin'do's totems, when the main tank is a player and no bot marks them.
+    if (Unit* totem = ZulGurubHelpers::UnmarkedJindoTotem(botAI, bot))
+        return totem;
+
+    // Hakkar's Heart and Sons, in the same case.
+    if (Unit* add = ZulGurubHelpers::UnmarkedHakkarAdd(botAI, bot))
+        return add;
 
     float dps = AI_VALUE(float, "estimated group dps");
 
@@ -328,9 +340,19 @@ protected:
 Unit* DpsAoeTargetValue::Calculate()
 {
     GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget);
+    if (Unit* jindo = ZulGurubHelpers::JindoTargetBeforeMark(botAI, bot))
+        return jindo;
+
     Unit* rti = RtiTargetValue::Calculate();
     if (rti && (!sPlayerbotAIConfig.coaExclusionsEverywhere || exclusions.find(rti->GetGUID()) == exclusions.end()))
         return rti;
+
+    if (Unit* totem = ZulGurubHelpers::UnmarkedJindoTotem(botAI, bot))
+        return totem;
+
+    // Hakkar's Heart and Sons, in the same case.
+    if (Unit* add = ZulGurubHelpers::UnmarkedHakkarAdd(botAI, bot))
+        return add;
 
     FindMaxHpTargetStrategy strategy(botAI);
     return TargetValue::FindTarget(&strategy, exclusions);

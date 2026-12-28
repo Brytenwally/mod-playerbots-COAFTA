@@ -25,6 +25,7 @@
 #include "PathGenerator.h"
 #include "Playerbots.h"
 #include "Timer.h"
+#include "ZGHelpers.h"
 
 #include <cmath>
 #include <unordered_set>
@@ -157,6 +158,15 @@ bool CoaCombatRegroupTrigger::IsActive()
     g.campHoldPassive = false;
     if (!CoaRegroupDecision::GateOpen(g) ||
         (CoaGroupTank::InDungeonClearRun(bot) && CoaGardesRunHooks::IsCampHoldPassive(bot)))
+    {
+        CoaRegroupDecision::StandDown(latch);
+        return false;
+    }
+
+    // One of Jin'do's totems or Shades is worth the walk, in sight or not; once it is dead the tether brings the bot
+    // back.
+    if (ZulGurubHelpers::GoesForJindoTotem(bot, context->GetValue<Unit*>("current target")->Get()) ||
+        ZulGurubHelpers::HiddenJindoTarget(botAI, bot))
     {
         CoaRegroupDecision::StandDown(latch);
         return false;

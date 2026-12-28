@@ -27,6 +27,8 @@ public:
     // Whether a bot of this team and level may queue for the dungeon, by its range, its entrance and the levels of
     // the players waiting for it.
     static bool LevelFits(TeamId team, uint32 level, LFGDungeonEntry const* dungeon);
+    // Worn pieces among the nine armor slots and the main hand (AiPlayerbot.CoaLfgRoleMinGear).
+    static uint32 CoaWornPieces(Player* bot);
 
 protected:
     bool JoinLFG();

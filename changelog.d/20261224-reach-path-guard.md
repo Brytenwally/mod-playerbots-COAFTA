@@ -1,0 +1,2 @@
+### A bot can wait rather than run past an idle pack (off by default)
+New, off by default: in a five-man dungeon, a healer or damage dealer bot can wait up to 5 seconds rather than run past an idle pack to reach an enemy already in the fight. Tanks are not affected, nor are groups whose tank is a player. In my tests it did not reduce extra pulls, so it ships disabled. Turn it on with `AiPlayerbot.CoaReachPathGuard.Enable = 1`.

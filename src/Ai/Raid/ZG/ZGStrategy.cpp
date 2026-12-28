@@ -33,6 +33,9 @@ void RaidZulGurubStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("hakkar siphon pool", { NextAction("hakkar move to siphon pool", ACTION_RAID + 2) }));
     triggers.push_back(new TriggerNode("thekal mark", { NextAction("thekal mark", ACTION_RAID) }));
     triggers.push_back(new TriggerNode("jindo mark", { NextAction("jindo mark", ACTION_RAID) }));
+    triggers.push_back(new TriggerNode("jindo hidden totem", { NextAction("jindo walk to totem", ACTION_RAID + 1) }));
+    // The action belongs to the CoA classes (CoaAiObjectContext.cpp), like "coa defensive".
+    triggers.push_back(new TriggerNode("jindo late curse", { NextAction("coa curse guard", ACTION_EMERGENCY + 5) }));
     triggers.push_back(new TriggerNode("grilek pursuit", { NextAction("grilek prey run", ACTION_RAID + 2) }));
 
     // High Priest Venoxis: his threat list is wiped when he turns into a snake; a tank takes him back at once,
@@ -70,6 +73,15 @@ void RaidZulGurubStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetVal
                      unit->HasAura(static_cast<uint32>(ZulGurubSpells::SPELL_WILL_OF_HAKKAR_SHIELD))))
             exclusions.insert(guid);
     }
+
+    // CoA Combat (HK4): the Son of Hakkar kept for the siphon; never one that wears the skull.
+    if (HakkarSonsTurn(botAI, bot) == SonsTurn::Kept)
+        for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
+        {
+            Unit* const unit = botAI->GetUnit(guid);
+            if (unit && unit->GetEntry() == static_cast<uint32>(ZulGurubNpcs::NPC_SON_OF_HAKKAR))
+                exclusions.insert(guid);
+        }
 
     // Thekal's first phase: a low member of the trio is left alone while another is still high.
     // CoA Combat (TK1): on CoA nobody of the trio comes back; a zealot left at 15 % keeps healing Thekal.

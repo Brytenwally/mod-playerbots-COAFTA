@@ -8,6 +8,13 @@
 #include "CoaBotUpkeep.h"
 #include "CoaArenaTeams.h"
 #include "CoaBotPool.h"
+#include "CoaLongAbsentRules.h"
+#include "CoaArenaRules.h"
+#include "CoaArenaPairing.h"
+#include "CoaBgAutoJoinRules.h"
+#include "CoaBusyBotRules.h"
+#include "CoaUpkeepTurnRules.h"
+#include "CoaSeasonalBg.h"
 #include "CoaFarMapRules.h"
 #include "CoaLevelupTeleportRules.h"
 #include "Config.h"
@@ -18,6 +25,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "CoaOrphanRules.h"
 #include "CoaLfgRules.h"
+#include "CoaKeptGear.h"
 #include "CoaPathProbe.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -25,6 +33,10 @@
 #include "CoaLive.h"
 
 #include "CoaRulesetPvpRules.h"  // CoA World: High Risk / War Mode bots keep PvP on
+#include "CoaBotLoan.h"  // CoA Live: a bot lent to another module is left alone
+#if __has_include("CoaWorldPvpRegulars.h")
+#include "CoaWorldPvpRegulars.h"
+#endif
 #include "CoaWorldBots.h"  // CoA World: CoaWorldIsBotHeld, CoaWorldHearthInstead, CoaWorldDensityOrderAccounts
 #include "CoaWorldLfgLevelRules.h"  // CoA World: bots near the player's level first
 #include "BattlegroundUtils.h"
@@ -61,10 +73,13 @@
 #include "PlayerbotFactory.h"
 #include "Ai/Coa/Combat/Mount/CoaMountRule.h"
 #include "CoaSpecialization.h"
+#include "CoaSpecLookup.h"
+#include "CoaSpecStatWeightFixes.h"
 #include "AscensionSpecialization.h"
 #include "SpellMgr.h"
 #include "Spell.h"
 #include "Engine.h"
+#include <array>
 #include <atomic>
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
@@ -76,6 +91,7 @@
 #include "RandomPlayerbotFactory.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
+#include "SocialMgr.h"
 #include "TravelMgr.h"
 #include "Unit.h"
 #include "World.h"
@@ -87,10 +103,12 @@
 #include <ctime>
 #include <iomanip>
 #include <random>
+#include <map>
 #include <set>
 #include <utility>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 // --- CoA World (CoA Monde session) ---
 static void CoaSyncBotRulesetPvp(Player* bot);
@@ -404,6 +422,34 @@ void RandomPlayerbotMgr::LogPlayerLocation()
     }
 }
 
+namespace
+{
+// World thread only (UpdateAIInternal).
+uint32 upkeepLast = 0;  // the last bot the upkeep looked at
+CoaUpkeepTurnRules::Waits upkeepWaits;
+
+// Whether ProcessBot would look after it: the same bots as those it leaves alone.
+bool UpkeepIsFree(Player* bot)
+{
+    return bot->IsInWorld() && !bot->GetGroup() && !bot->HasUnitState(UNIT_STATE_IN_FLIGHT) &&
+           !CoaWorldIsBotHeld(bot->GetGUID().GetCounter()) && !CoaBotLoan::IsWorldBotLent(bot->GetGUID());
+}
+
+// Once an hour, how long the bots wait for their upkeep. In turn, with the default settings: RandomBotReviveTime (5 min
+// at most) up to some 400 bots, then as long as a round of them all takes, 20 min or so at 3000.
+void UpkeepReport()
+{
+    time_t const now = time(nullptr);
+    static time_t saidAt = now;
+    if (now < saidAt + HOUR)
+        return;
+    saidAt = now;
+    LOG_INFO("playerbots.coa", "bots upkeep (in turn: {}): the longest wait is {} min, {} of {} bots wait for over 10 min",
+             sPlayerbotAIConfig.coaUpkeepInTurn ? "on" : "off", upkeepWaits.Longest(now) / MINUTE,
+             upkeepWaits.Over(now, 10 * MINUTE), upkeepWaits.Size());
+}
+}  // namespace
+
 void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
 {
     if (totalPmo)
@@ -440,6 +486,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
 
     GetBots();
     CoaTrimBotsForPlayers(maxAllowedBotCount + CoaBotPool::Allowance());
+    CoaReportWeightRegear();
     // Copied deliberately: ProcessBot() erases from currentBots while this is
     // being iterated below, so the loops must run over a snapshot. A vector in
     // the same order: one allocation per tick instead of one per bot (2000 at the bench target).
@@ -525,9 +572,9 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         if (time(nullptr) > (BgCheckTimer + 35))
             sRandomPlayerbotMgr.CheckBgQueue();
 
-        if (time(nullptr) > (ArenaCaptainCheckTimer + 60) &&
+        if (time(nullptr) > (ArenaTeamCheckTimer + 60) &&
             (!sPlayerbotAIConfig.disabledWithoutRealPlayer || realPlayerIsLogged))
-            KeepArenaCaptainsOnline();
+            KeepArenaTeamsOnline();
     }
 
     if (sPlayerbotAIConfig.randomBotJoinLfg /* && !players.empty()*/)
@@ -557,18 +604,35 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
             ? maxAllowedBotCount - onlineBotCount
             : 0;
     uint32 loginBots = std::min(sPlayerbotAIConfig.randomBotsPerInterval - updateBots, maxNewBots);
+    updateBots = CoaUpkeepTurnRules::Share(updateBots);
 
     if (!availableBots.empty())
     {
+        time_t const now = time(nullptr);
+        // The waits are counted once a minute, for the hourly line alone.
+        static time_t countedAt = 0;
+        if (now >= countedAt + MINUTE)
+        {
+            countedAt = now;
+            for (uint32 bot : availableBots)
+                if (Player* player = GetPlayerBot(bot))
+                    upkeepWaits.Seen(bot, UpkeepIsFree(player), now);
+            upkeepWaits.EndPass();
+        }
+
         // Update bots
-        for (auto bot : availableBots)
+        std::vector<uint32> const turn =
+            sPlayerbotAIConfig.coaUpkeepInTurn ? CoaUpkeepTurnRules::InTurn(availableBots, upkeepLast) : availableBots;
+        for (auto bot : turn)
         {
             if (!GetPlayerBot(bot))
                 continue;
 
+            upkeepLast = bot;
             if (ProcessBot(bot))
             {
                 updateBots--;
+                upkeepWaits.Done(bot, now);
             }
 
             if (!updateBots)
@@ -599,6 +663,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
 
             DelayLoginBotsTimer = 0;
         }
+        UpkeepReport();
     }
 
     if (pmo)
@@ -793,6 +858,10 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
 {
     uint32 maxAllowedBotCount = GetTargetBotCount();
     static time_t missingBotsTimer = 0;
+    // AiPlayerbot.CoaLongAbsentFirst.Enable: the draw of the server's start only, until the target is reached once.
+    static bool startDraw = sPlayerbotAIConfig.coaLongAbsentFirst;
+    static CoaLongAbsentRules::Shares startShares{};
+    static uint32 longAbsentBack = 0;
 
     if (currentBots.size() < maxAllowedBotCount)
     {
@@ -889,6 +958,8 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
             uint8 rRace;
             uint32 accountId;
             uint8 level = 0;  // CoA World: CoaWorldPopulationLoginOrder
+            int64 absence = 0;  // CoaLongAbsentRules::Absence
+            bool ahead = false;  // moved forward in the draw for it
         };
         std::vector<CharacterInfo> allCharacters;
 
@@ -900,9 +971,11 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
             std::unordered_set<uint32> selectedAccounts(accountsToUse.begin(), accountsToUse.end());
             // A plain query: the core has no prepared statement for this range (Seth's patch added one to it).
             QueryResult result = CharacterDatabase.Query(
-                "SELECT guid, class, race, account, level FROM characters WHERE account BETWEEN {} AND {}", *minimum, *maximum);
+                "SELECT guid, class, race, account, level, logout_time, totaltime FROM characters WHERE account BETWEEN {} AND {}",
+                *minimum, *maximum);
             if (result)
             {
+                time_t const now = time(nullptr);
                 do
                 {
                     Field* fields = result->Fetch();
@@ -910,13 +983,81 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
                     if (!selectedAccounts.contains(accountId))
                         continue;
                     allCharacters.push_back({fields[0].Get<uint32>(), fields[1].Get<uint8>(),
-                        fields[2].Get<uint8>(), accountId, fields[4].Get<uint8>()});
+                        fields[2].Get<uint8>(), accountId, fields[4].Get<uint8>(),
+                        CoaLongAbsentRules::Absence(now, fields[5].Get<uint32>(), fields[6].Get<uint32>())});
                 } while (result->NextRow());
             }
         }
 
         // Shuffle for class balance
         std::shuffle(allCharacters.begin(), allCharacters.end(), rng);
+
+        auto const mayLogin = [&](CharacterInfo const& charInfo)
+        {
+            return !GetEventValue(charInfo.guid, "add") && !GetEventValue(charInfo.guid, "logout") &&
+                   !GetPlayerBot(charInfo.guid) && !currentBots.contains(charInfo.guid) &&
+                   !(sPlayerbotAIConfig.disableDeathKnightLogin && charInfo.rClass == CLASS_DEATH_KNIGHT);
+        };
+
+        // Bots away for more than ten days, in the place of others of their faction and level band.
+        if (startDraw)
+        {
+            // Two reads for the whole draw: asked bot by bot, the events are one query each for thousands of them.
+            // tryLoginBot still asks for those it logs in.
+            static std::unordered_set<uint32> busy;    // "add" or "logout" still running
+            static std::unordered_set<uint32> guarded;  // members of a guild with a character that is no random bot
+            static bool loaded = false;
+            if (!loaded)
+            {
+                loaded = true;
+                if (QueryResult result = PlayerbotsDatabase.Query(
+                        "SELECT DISTINCT bot FROM playerbots_random_bots WHERE owner = 0 AND event IN ('add', 'logout') "
+                        "AND value <> 0 AND (COALESCE(validIn, 0) = 0 OR time + validIn > {})", NowSeconds()))
+                    do
+                        busy.insert(result->Fetch()[0].Get<uint32>());
+                    while (result->NextRow());
+
+                if (QueryResult result = CharacterDatabase.Query(
+                        "SELECT gm.guildid, gm.guid, c.account FROM guild_member gm JOIN characters c ON c.guid = gm.guid"))
+                {
+                    std::unordered_set<uint32> const botAccounts(sPlayerbotAIConfig.randomBotAccounts.begin(),
+                                                                 sPlayerbotAIConfig.randomBotAccounts.end());
+                    std::unordered_set<uint32> playerGuilds;
+                    std::vector<std::pair<uint32, uint32>> members;
+                    do
+                    {
+                        Field* fields = result->Fetch();
+                        members.emplace_back(fields[0].Get<uint32>(), fields[1].Get<uint32>());
+                        if (!botAccounts.contains(fields[2].Get<uint32>()))
+                            playerGuilds.insert(members.back().first);
+                    } while (result->NextRow());
+                    for (auto const& [guildId, guid] : members)
+                        if (playerGuilds.contains(guildId))
+                            guarded.insert(guid);
+                }
+            }
+            auto const mayBeDrawn = [&](CharacterInfo const& info)
+            {
+                return CoaBotRaces::Allowed(info.rRace) && !busy.contains(info.guid) &&
+                       !currentBots.contains(info.guid) && !GetPlayerBot(info.guid) &&
+                       !(sPlayerbotAIConfig.disableDeathKnightLogin && info.rClass == CLASS_DEATH_KNIGHT);
+            };
+            std::vector<CoaLongAbsentRules::Candidate> candidates;
+            candidates.reserve(allCharacters.size());
+            for (CharacterInfo const& info : allCharacters)
+                candidates.push_back({CoaLongAbsentRules::GroupOf(IsAlliance(info.rRace), info.level), info.absence,
+                                      mayBeDrawn(info), guarded.contains(info.guid)});
+            std::vector<bool> ahead;
+            std::vector<std::size_t> const order = CoaLongAbsentRules::Order(candidates, startShares, ahead);
+            std::vector<CharacterInfo> ordered;
+            ordered.reserve(order.size());
+            for (std::size_t i : order)
+            {
+                ordered.push_back(allCharacters[i]);
+                ordered.back().ahead = ahead[i];
+            }
+            allCharacters.swap(ordered);
+        }
 
         // --- CoA World (CoA Monde session) ---
         // Population: on a self-found realm, the leveling bands below their floor log in first.
@@ -958,14 +1099,8 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
         // Lambda to handle bot login logic
         auto tryLoginBot = [&](CharacterInfo const& charInfo) -> bool
         {
-            if (GetEventValue(charInfo.guid, "add") ||
-                GetEventValue(charInfo.guid, "logout") ||
-                GetPlayerBot(charInfo.guid) ||
-                currentBots.contains(charInfo.guid) ||
-                (sPlayerbotAIConfig.disableDeathKnightLogin && charInfo.rClass == CLASS_DEATH_KNIGHT))
-            {
+            if (!mayLogin(charInfo))
                 return false;
-            }
 
             uint32 add_time = sPlayerbotAIConfig.enablePeriodicOnlineOffline
                                 ? urand(sPlayerbotAIConfig.minRandomBotInWorldTime,
@@ -978,6 +1113,14 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
             SetEventValue(charInfo.guid, "add", 1, add_time);
             SetEventValue(charInfo.guid, "logout", 0, 0);
             currentBots.insert(charInfo.guid);
+            if (startDraw)
+            {
+                CoaLongAbsentRules::Share& share =
+                    startShares[CoaLongAbsentRules::GroupOf(IsAlliance(charInfo.rRace), charInfo.level)];
+                ++share.drawn;
+                share.ahead += charInfo.ahead ? 1 : 0;
+                longAbsentBack += charInfo.absence ? 1 : 0;
+            }
 
             return true;
         };
@@ -1013,6 +1156,17 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
 
             if (tryLoginBot(charInfo))
                 maxAllowedBotCount--;
+        }
+
+        // The start's draw is over: the target is reached, or no other character can log in.
+        if (startDraw && (maxAllowedBotCount || currentBots.size() >= GetTargetBotCount()))
+        {
+            startDraw = false;
+            uint32 ahead = 0;
+            for (CoaLongAbsentRules::Share const& share : startShares)
+                ahead += share.ahead;
+            LOG_INFO("server.loading", "coa population: {} long-absent bots brought back at this start (away for {} days or "
+                     "more), {} of them ahead of their turn", longAbsentBack, CoaLongAbsentRules::AfterSeconds / DAY, ahead);
         }
 
         // PHASE 4: An error is given if maxAllowedBotCount is still not reached
@@ -1085,10 +1239,11 @@ void RandomPlayerbotMgr::LoadBattleMastersCache()
         if (!bmaster)
             continue;
 
+        // A faction the client data lacks: neutral.
         FactionTemplateEntry const* bmFaction = sFactionTemplateStore.LookupEntry(bmaster->faction);
-        uint32 bmFactionId = bmFaction->faction;
+        uint32 bmFactionId = bmFaction ? bmFaction->faction : 0;
         FactionEntry const* bmParentFaction = sFactionStore.LookupEntry(bmFactionId);
-        uint32 bmParentTeam = bmParentFaction->team;
+        uint32 bmParentTeam = bmParentFaction ? bmParentFaction->team : 0;
         TeamId bmTeam = TEAM_NEUTRAL;
         if (bmParentTeam == 891)
             bmTeam = TEAM_ALLIANCE;
@@ -1162,13 +1317,23 @@ static RatedSolo GetRatedSolo(Player* player, BattlegroundQueueTypeId queueTypeI
     return RatedSolo::None;
 }
 
+namespace
+{
+bool InPlayersGroup(Player* bot);
+}
+
+// Whether the random bots are in, for the battles of their own (CheckBgQueue) and the line about the regear
+// (CoaReportWeightRegear). World thread.
+static CoaArenaRules::BotsIn botsIn;
+
 // A random bot leaves a battleground queue that will not start: 2 minutes after the last real player of that queue
 // left it, or after 10 minutes in any case. Bots had filled a queue to 26/20 for a duo who then left it; the battle
 // never started and the next players of that bracket waited behind them. Queues the bots fill on their own
-// (RandomBotAutoJoinBG) keep them while no player is queued.
+// (RandomBotAutoJoinBG) keep them while no player is queued. A group of bots leaves too, each of them here in the same
+// pass, as they joined together; one with a player in it waits for as long as the player wants.
 static bool LeavesStuckBgQueue(Player* bot, BattlegroundQueueTypeId queueTypeId, BattlegroundInfo const& info)
 {
-    if (bot->InBattleground() || bot->GetGroup())
+    if (bot->InBattleground() || InPlayersGroup(bot))
         return false;
     BattlegroundQueue& queue = sBattlegroundMgr->GetBattlegroundQueue(queueTypeId);
     GroupQueueInfo ginfo;
@@ -1331,7 +1496,10 @@ void RandomPlayerbotMgr::CheckBgQueue()
                 if (BattlegroundMgr::BGArenaType(queueTypeId))
                 {
                     if (isRated)
+                    {
                         BattlegroundData[queueTypeId][bracketId].activeRatedArenaQueue = 1;
+                        BattlegroundData[queueTypeId][bracketId].ratedArenaPlayerWaits = true;
+                    }
                     else
                         BattlegroundData[queueTypeId][bracketId].activeSkirmishArenaQueue = 1;
                 }
@@ -1496,15 +1664,32 @@ void RandomPlayerbotMgr::CheckBgQueue()
     if (sPlayerbotAIConfig.coaRatedSoloQueue)
         CountRatedSoloNeeds();
 
-    // If enabled, wait for (nearly) all bots to have logged in before queueing for Arena's / BG's.
-    // 95 %, not all: a few bots are always logging out and in again (rotation, a new bot count), and on a
-    // CoA test realm with 1,000 bots no battleground started for 30 to 40 minutes of every hour while the
-    // count sat at 975-999.
-    // CoA World (BgSim.ReplaceAutoJoin, default 1): no battle of bots only; the bots fill real players' queues.
-    if (sPlayerbotAIConfig.randomBotAutoJoinBG && !CoaWorldBgSimReplacesAutoJoin() &&
-        playerBots.size() * 100 >= GetMaxAllowedBotCount() * 95)
+    // If enabled, wait for the bots to have logged in before queueing for arenas and battlegrounds
+    // (CoaArenaRules::BotsIn). Never for all of them: a few are always logging out and in again.
+    bool const botsAreIn = botsIn.Update(playerBots.size(), GetMaxAllowedBotCount(), time(nullptr));
+    static bool saidIn = false;
+    if (botsAreIn != saidIn && sPlayerbotAIConfig.randomBotAutoJoinBG)
     {
-        uint32 randomBotAutoJoinArenaBracket = sPlayerbotAIConfig.randomBotAutoJoinArenaBracket;
+        saidIn = botsAreIn;
+        if (botsAreIn)
+            LOG_INFO("server.loading", "coa battles: {} of {} bots are in, arenas and battlegrounds of their own may start",
+                     playerBots.size(), GetMaxAllowedBotCount());
+        else
+            LOG_INFO("server.loading", "coa battles: only {} of {} bots are in, no new arena or battleground of their own "
+                     "until they are back", playerBots.size(), GetMaxAllowedBotCount());
+    }
+    // CoA World (BgSim.ReplaceAutoJoin, default 1): no battle of bots only; the bots fill real players' queues.
+    bool const ownBattles = sPlayerbotAIConfig.randomBotAutoJoinBG && !CoaWorldBgSimReplacesAutoJoin() && botsAreIn;
+    static CoaArenaRules::Quiet quiet;
+    uint32 seconds = 0;
+    if (!ownBattles)
+    {
+        quiet.Update(false, 0, time(nullptr), seconds);  // a pause is not counted as a time without a match
+        CoaArenaPairing::SetMatches(0, 0, 0);
+    }
+    if (ownBattles)
+    {
+        uint32 const randomBotAutoJoinArenaBracket = CoaArenaPairing::Bracket();
         uint32 randomBotAutoJoinBGRatedArena2v2Count = sPlayerbotAIConfig.randomBotAutoJoinBGRatedArena2v2Count;
         uint32 randomBotAutoJoinBGRatedArena3v3Count = sPlayerbotAIConfig.randomBotAutoJoinBGRatedArena3v3Count;
         uint32 randomBotAutoJoinBGRatedArena5v5Count = sPlayerbotAIConfig.randomBotAutoJoinBGRatedArena5v5Count;
@@ -1523,14 +1708,6 @@ void RandomPlayerbotMgr::CheckBgQueue()
 
         // Check both bgInstanceCount / bgInstances.size
         // to help counter against potentional inconsistencies
-        auto updateRatedArenaInstanceCount = [&](uint32 queueType, uint32 bracket, uint32 minCount)
-        {
-            if (BattlegroundData[queueType][bracket].activeRatedArenaQueue == 0 &&
-                BattlegroundData[queueType][bracket].ratedArenaInstanceCount < minCount &&
-                BattlegroundData[queueType][bracket].ratedArenaInstances.size() < minCount)
-                BattlegroundData[queueType][bracket].activeRatedArenaQueue = 1;
-        };
-
         auto updateBGInstanceCount = [&](uint32 queueType, std::vector<uint32> brackets, uint32 minCount)
         {
             for (uint32 bracket : brackets)
@@ -1542,20 +1719,139 @@ void RandomPlayerbotMgr::CheckBgQueue()
             }
         };
 
-        // Update rated arena instance counts
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_2v2, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena2v2Count);
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_3v3, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena3v3Count);
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_5v5, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena5v5Count);
+        auto updateRatedArenaInstanceCount = [&](uint32 queueType, uint32 bracket, uint32 minCount)
+        {
+            BattlegroundInfo& info = BattlegroundData[queueType][bracket];
+            uint32 const running = std::max<uint32>(info.ratedArenaInstanceCount, info.ratedArenaInstances.size());
+            info.activeRatedArenaQueue = CoaArenaRules::Waiting(minCount, running, info.activeRatedArenaQueue > 0);
+        };
 
         // Update battleground instance counts
         updateBGInstanceCount(BATTLEGROUND_QUEUE_IC, icBrackets, randomBotAutoJoinBGICCount);
-        updateBGInstanceCount(BATTLEGROUND_QUEUE_EY, eyBrackets, randomBotAutoJoinBGEYCount);
         updateBGInstanceCount(BATTLEGROUND_QUEUE_AV, avBrackets, randomBotAutoJoinBGAVCount);
         updateBGInstanceCount(BATTLEGROUND_QUEUE_AB, abBrackets, randomBotAutoJoinBGABCount);
         updateBGInstanceCount(BATTLEGROUND_QUEUE_WS, wsBrackets, randomBotAutoJoinBGWSCount);
+
+        // Akhen City Ruins, then the Eye of the Storm, where enough bots of the bracket are left for them.
+        std::vector<std::array<uint32, 3>> planned;  // lowest and highest level, places a side
+        auto rangeOf = [](Battleground* bg, uint32 bracket) -> PvPDifficultyEntry const*
+        { return bg ? GetBattlegroundBracketById(bg->GetMapId(), BattlegroundBracketId(bracket)) : nullptr; };
+        auto plan = [&](BattlegroundQueueTypeId queueType, std::vector<uint32> const& brackets, uint32 count)
+        {
+            Battleground* bg = sBattlegroundMgr->GetBattlegroundTemplate(BattlegroundMgr::BGTemplateId(queueType));
+            for (uint32 bracket : brackets)
+                if (PvPDifficultyEntry const* range = rangeOf(bg, bracket); range && count)
+                    planned.push_back({range->minLevel, range->maxLevel, bg->GetMaxPlayersPerTeam() * count});
+        };
+        // The rated arenas: a share of the bots of their bracket of their own, not taken from the battlegrounds.
+        CoaArenaRules::Matches const asked{randomBotAutoJoinBGRatedArena2v2Count, randomBotAutoJoinBGRatedArena3v3Count};
+        CoaArenaRules::Matches arenas = asked;
+        if (PvPDifficultyEntry const* range =
+                rangeOf(sBattlegroundMgr->GetBattlegroundTemplate(BattlegroundMgr::BGTemplateId(BATTLEGROUND_QUEUE_2v2)),
+                        randomBotAutoJoinArenaBracket))
+        {
+            uint32 bots = 0;
+            for (auto const& entry : playerBots)
+                if (Player* bot = entry.second; bot && bot->IsInWorld() && bot->GetLevel() >= range->minLevel &&
+                                                bot->GetLevel() <= range->maxLevel && IsRandomBot(bot))
+                    ++bots;
+            arenas = CoaArenaRules::Share(asked, bots, sPlayerbotAIConfig.randomBotAutoJoinBGMaxSharePct);
+            // No more than there are teams for.
+            arenas.two = std::min(arenas.two, RandomPlayerbotFactory::ArenaTeamShare(ARENA_TYPE_2v2) / 2);
+            arenas.three = std::min(arenas.three, RandomPlayerbotFactory::ArenaTeamShare(ARENA_TYPE_3v3) / 2);
+
+            static CoaArenaRules::Matches said;
+            static bool saidOnce = false;
+            if (!saidOnce || !(said == arenas))
+                LOG_INFO("server.loading", "coa arenas: {} 2v2 and {} 3v3 of {} and {} kept going between bots, {} bots "
+                         "online of levels {} to {}", arenas.two, arenas.three, asked.two, asked.three, bots,
+                         range->minLevel, range->maxLevel);
+            said = arenas;
+            saidOnce = true;
+        }
+        CoaArenaPairing::SetMatches(arenas.two, arenas.three, randomBotAutoJoinBGRatedArena5v5Count);
+        if (!CoaArenaPairing::Enabled())
+        {
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_2v2, randomBotAutoJoinArenaBracket, arenas.two);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_3v3, randomBotAutoJoinArenaBracket, arenas.three);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_5v5, randomBotAutoJoinArenaBracket,
+                                          randomBotAutoJoinBGRatedArena5v5Count);
+        }
+
+        // The matches stopped, or back: written, as nothing else shows it.
+        BattlegroundInfo const& twos = BattlegroundData[BATTLEGROUND_QUEUE_2v2][randomBotAutoJoinArenaBracket];
+        BattlegroundInfo const& threes = BattlegroundData[BATTLEGROUND_QUEUE_3v3][randomBotAutoJoinArenaBracket];
+        CoaArenaRules::Quiet::Says const says = quiet.Update(
+            arenas.two + arenas.three != 0, twos.ratedArenaInstanceCount + threes.ratedArenaInstanceCount, time(nullptr),
+            seconds);
+        if (says == CoaArenaRules::Quiet::Says::Stopped)
+        {
+            uint32 inBattlegrounds = 0;
+            for (auto const& entry : playerBots)
+                if (Player* bot = entry.second; bot && bot->IsInWorld() && bot->InBattleground() && !bot->InArena() &&
+                                                bot->GetLevel() >= RandomPlayerbotFactory::ArenaTeamMinLevel())
+                    ++inBattlegrounds;
+            LOG_INFO("server.loading", "coa arenas: no rated match for {} min: {} bots queued for 2v2 and {} for 3v3, {} "
+                     "of the arena level in battlegrounds", seconds / MINUTE, twos.ratedArenaBotCount,
+                     threes.ratedArenaBotCount, inBattlegrounds);
+        }
+        else if (says == CoaArenaRules::Quiet::Says::Back)
+            LOG_INFO("server.loading", "coa arenas: rated matches are back after {} min", seconds / MINUTE);
+
+        plan(BATTLEGROUND_QUEUE_IC, icBrackets, randomBotAutoJoinBGICCount);
+        plan(BATTLEGROUND_QUEUE_AV, avBrackets, randomBotAutoJoinBGAVCount);
+        plan(BATTLEGROUND_QUEUE_AB, abBrackets, randomBotAutoJoinBGABCount);
+        plan(BATTLEGROUND_QUEUE_WS, wsBrackets, randomBotAutoJoinBGWSCount);
+        auto openIfRoom = [&](BattlegroundQueueTypeId queueType, std::vector<uint32> const& brackets, uint32 count)
+        {
+            Battleground* bg = queueType == BATTLEGROUND_QUEUE_NONE
+                                   ? nullptr
+                                   : sBattlegroundMgr->GetBattlegroundTemplate(BattlegroundMgr::BGTemplateId(queueType));
+            if (!bg || !count)
+                return;
+            for (uint32 bracket : brackets)
+            {
+                PvPDifficultyEntry const* range = rangeOf(bg, bracket);
+                if (!range)
+                    continue;
+                uint32 alliance = 0;
+                uint32 horde = 0;
+                for (auto const& entry : playerBots)
+                    if (Player* bot = entry.second; bot && bot->IsInWorld() && bot->GetLevel() >= range->minLevel &&
+                                                    bot->GetLevel() <= range->maxLevel && IsRandomBot(bot))
+                        ++(bot->GetTeamId() == TEAM_ALLIANCE ? alliance : horde);
+                uint32 taken = 0;
+                for (std::array<uint32, 3> const& other : planned)
+                    if (other[0] <= range->maxLevel && other[1] >= range->minLevel)
+                        taken += other[2];
+                static std::map<std::pair<uint32, uint32>, bool> open;  // said each time one closes, never each pass
+                auto const [state, first] = open.try_emplace({uint32(queueType), bracket}, false);
+                uint32 limit = CoaBgAutoJoinRules::LimitFor(count, sPlayerbotAIConfig.randomBotAutoJoinBGMaxSharePct);
+                if (state->second)
+                    limit = CoaBgAutoJoinRules::LimitWhenOpen(limit);
+                bool const fits =
+                    CoaBgAutoJoinRules::Fits(alliance, horde, taken, bg->GetMaxPlayersPerTeam(), count, limit);
+                bool const closes = !fits && (first || state->second);
+                state->second = fits;
+                if (!fits)
+                {
+                    if (closes)
+                        LOG_INFO("server.loading", "coa battlegrounds: {} not opened for levels {} to {}: only {} bots online "
+                                 "on the smaller side, needs {}; set AiPlayerbot.RandomBotAutoJoinBGMaxSharePct = 0 to "
+                                 "force it", bg->GetName(), range->minLevel, range->maxLevel, std::min(alliance, horde),
+                                 // To open again, not to have stayed open.
+                                 CoaBgAutoJoinRules::Needed(taken, bg->GetMaxPlayersPerTeam(), count,
+                                                            CoaBgAutoJoinRules::LimitFor(
+                                                                count, sPlayerbotAIConfig.randomBotAutoJoinBGMaxSharePct)));
+                    continue;
+                }
+                updateBGInstanceCount(queueType, {bracket}, count);
+                planned.push_back({range->minLevel, range->maxLevel, bg->GetMaxPlayersPerTeam() * count});
+            }
+        };
+        openIfRoom(CoaAkhenQueue(), parseBrackets(sPlayerbotAIConfig.randomBotAutoJoinAkhenBrackets),
+                   sPlayerbotAIConfig.randomBotAutoJoinBGAkhenCount);
+        openIfRoom(BATTLEGROUND_QUEUE_EY, eyBrackets, randomBotAutoJoinBGEYCount);
     }
 
     LogBattlegroundInfo();
@@ -1900,7 +2196,8 @@ bool RandomPlayerbotMgr::IsNearLfgPlayerLevels(TeamId team, uint32 dungeonId, ui
 std::optional<bool> RandomPlayerbotMgr::NearLfgPlayerLevels(TeamId team, uint32 dungeonId, uint32 level)
 {
     // Seen: bots of level 18-19 joined a player of 13 in Ragefire Chasm through the random dungeon.
-    // CoA World: within 2 levels of the players for their first two minutes of waiting, then within 5.
+    // CoA World: within 2 levels of the players for their first two minutes of waiting, then within 5
+    // (AiPlayerbot.CoaWorld.LfgBotLevelWindow: a fixed window, or any level the dungeon takes).
     std::lock_guard<std::mutex> lock(lfgPlayerLevelsLock);
     auto const teamLevels = lfgPlayerLevels.find(team);
     if (teamLevels == lfgPlayerLevels.end())
@@ -1914,7 +2211,8 @@ std::optional<bool> RandomPlayerbotMgr::NearLfgPlayerLevels(TeamId team, uint32 
     if (auto const teamWaited = lfgPlayerWaited.find(team); teamWaited != lfgPlayerWaited.end())
         if (auto const w = teamWaited->second.find(dungeonId); w != teamWaited->second.end())
             waited = w->second;
-    return CoaWorldLfgLevelRules::NearPlayers(level, levels->second.first, levels->second.second, waited);
+    return CoaWorldLfgLevelRules::NearPlayers(level, levels->second.first, levels->second.second, waited,
+                                              sPlayerbotAIConfig.coaLfgBotLevelWindow);
 }
 
 void RandomPlayerbotMgr::CheckPlayers()
@@ -1968,7 +2266,62 @@ void RandomPlayerbotMgr::ScheduleChangeStrategy(uint32 bot, uint32 time)
 // of its usual time, and the rotation logs in another one, near the players (CoaWorldDensity).
 void RandomPlayerbotMgr::CoaRetireBot(uint32 bot)
 {
+    // A bot member of a real player's guild leaves last (Guilds.PlayerGuildOnline): retired, it would come back in
+    // place of another one a minute later.
+    if (CoaWorldGuildPresenceKeep(GetPlayerBot(ObjectGuid::Create<HighGuid::Player>(bot))))
+        return;
     SetEventValue(bot, "add", 0, 0);
+}
+
+bool RandomPlayerbotMgr::CoaIsBotActive(uint32 bot)
+{
+    return currentBots.contains(bot) || GetPlayerBot(ObjectGuid::Create<HighGuid::Player>(bot)) || GetEventValue(bot, "add");
+}
+
+void RandomPlayerbotMgr::CoaForgetBot(uint32 bot)
+{
+    PlayerbotsDatabasePreparedStatement* stmt =
+        PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_RANDOM_BOTS_BY_OWNER);
+    stmt->SetData(0, 0);
+    stmt->SetData(1, bot);
+    PlayerbotsDatabase.Execute(stmt);
+    currentBots.erase(bot);
+    std::lock_guard<std::mutex> lock(eventCacheLock);
+    eventCache.erase(bot);
+}
+
+// Guilds.PlayerGuildOnline (CoaWorldGuildPresence): a bot member of a real player's guild comes in place of a bot
+// from outside, chosen free by the caller. `out` logs out now as at the end of its time; `in` logs in at once
+// (ProcessBot, as the login pass does), its "logout" pause cleared. One for one: the bot count never changes.
+bool RandomPlayerbotMgr::CoaSwapBot(uint32 in, uint32 out)
+{
+    ObjectGuid const outGuid = ObjectGuid::Create<HighGuid::Player>(out);
+    Player* const player = GetPlayerBot(outGuid);
+    if (in == out || currentBots.contains(in) || GetPlayerBot(ObjectGuid::Create<HighGuid::Player>(in)) ||
+        CoaWorldIsBotHeld(in) || !player || !currentBots.contains(out) || !GetEventValue(out, "add") || player->GetGroup())
+        return false;
+    // FTA: nor a bot the pool has called for a queue, or is building.
+    for (uint32 const bot : {in, out})
+        if (CoaBotPool::IsCalled(bot) || CoaBotPool::BuildsInPlace(bot))
+            return false;
+
+    LogoutPlayerBot(outGuid);
+    currentBots.erase(out);
+    SetEventValue(out, "add", 0, 0);
+    uint32 const away = CoaLive::OfflineSeconds();
+    SetEventValue(out, "logout", 1,
+                  away ? away : urand(sPlayerbotAIConfig.minRandomBotInWorldTime, sPlayerbotAIConfig.maxRandomBotInWorldTime));
+
+    uint32 addTime = sPlayerbotAIConfig.enablePeriodicOnlineOffline
+                         ? urand(sPlayerbotAIConfig.minRandomBotInWorldTime, sPlayerbotAIConfig.maxRandomBotInWorldTime)
+                         : sPlayerbotAIConfig.permanentlyInWorldTime;
+    if (uint32 const session = CoaLive::SessionSeconds())
+        addTime = session;
+    SetEventValue(in, "add", 1, addTime);
+    SetEventValue(in, "logout", 0, 0);
+    currentBots.insert(in);
+    ProcessBot(in);  // logs it in now, as the login pass would: no gap in the bot count while it waits its turn
+    return true;
 }
 // --- end CoA World ---
 
@@ -2025,6 +2378,13 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
         return false;
     // --- end CoA World ---
 
+    // --- CoA Live ---
+    // A bot lent to another module (CoaBotLoan, Dungeon Clear's Dungeon Finder fill) is left as it is: no randomize,
+    // refresh, logout or teleport until it is given back or its loan ends.
+    if (CoaBotLoan::IsWorldBotLent(ObjectGuid::Create<HighGuid::Player>(bot)))
+        return false;
+    // --- end CoA Live ---
+
     ObjectGuid botGUID = ObjectGuid::Create<HighGuid::Player>(bot);
     Player* player = GetPlayerBot(botGUID);
     PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
@@ -2044,6 +2404,9 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
     // A bot of the mission bench stays in the world until its mission ends.
     if (!isValid && player && sCoaMissionMgr.IsOnMission(player))
         isValid = 1;
+    // CoA World: a bot sent offline by Population's rerolls that is in a fight or a battleground by now ends it first.
+    if (!isValid && player && CoaWorldPopulationStillBusy(player))
+        return false;
     if (!isValid)
     {
         if (!player || !player->GetGroup())
@@ -2285,6 +2648,22 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
     else
     {
         idleBot = true;
+    }
+
+    // The new RPG never sets the travel target: every bot passed for idle above, and one on its way or on a quest was
+    // teleported by the timer. A bot under level 3 still waits for its first roll (Randomize) and keeps the old test.
+    if (!bot->GetTransport())
+        botAI->coaAboardSince = 0;
+    else if (!botAI->coaAboardSince)
+        botAI->coaAboardSince = std::max<uint32>(getMSTime(), 1);
+    if (sPlayerbotAIConfig.coaBusyBotsKeepPlace)
+    {
+        NewRpgStatus const status = botAI->rpgInfo.GetStatus();
+        bool const resting = !sPlayerbotAIConfig.enableNewRpgStrategy || bot->GetLevel() < 3 || status == RPG_IDLE ||
+                             status == RPG_REST || status == RPG_WANDER_RANDOM || status == RPG_WANDER_NPC;
+        if (CoaBusyBotRules::KeepsPlace(resting, GetMSTimeDiffToNow(botAI->rpgInfo.startT), botAI->coaAboardSince != 0,
+                                        botAI->coaAboardSince ? GetMSTimeDiffToNow(botAI->coaAboardSince) : 0))
+            idleBot = false;
     }
 
     // A recruit in a player's group keeps its level, gear and place (a raid's bots fell back from 60, a47).
@@ -3007,59 +3386,202 @@ void RandomPlayerbotMgr::Init()
     PlayerbotsDatabase.Execute("DELETE FROM playerbots_random_bots WHERE event = 'add'");
 }
 
-// CoA: a bot team queues only when its captain is online, and every restart or rotation logs in other bots, so
-// the teams stopped playing. Their captains are kept in the world here; they log in their team when they queue.
-// They are logged in at once, above the bot count, like the team members the captain calls: a captain only made
-// a random bot would wait for a free place, more than an hour on a full world.
-void RandomPlayerbotMgr::KeepArenaCaptainsOnline()
+// CoA: a bot team queues only with all its members online, and every restart or rotation logs in other bots, so the
+// teams stopped playing. Those the server keeps going are brought in here, a few members a minute, each in the place of
+// another level 60 bot of its side when the world is full: never above the count of bots asked for.
+void RandomPlayerbotMgr::KeepArenaTeamsOnline()
 {
-    ArenaCaptainCheckTimer = time(nullptr);
+    ArenaTeamCheckTimer = time(nullptr);
     // The teams of the bot pool log in when a real team waits for them.
     if (sPlayerbotAIConfig.deleteRandomBotArenaTeams || CoaBotPool::Enabled())
         return;
+
+    uint32 bots = 0;
+    uint32 regulars = 0;
+    std::array<uint32, 2> bySide{};
+    std::vector<Player*> free;  // the level 60 bots without a team
+    for (auto const& entry : playerBots)
+    {
+        Player* bot = entry.second;
+        PlayerbotAI* botAI = bot && bot->IsInWorld() ? GET_PLAYERBOT_AI(bot) : nullptr;
+        if (!botAI || !IsRandomBot(bot))
+            continue;
+        botAI->coaArenaCaptain = false;
+        if (bot->GetLevel() < RandomPlayerbotFactory::ArenaTeamMinLevel())
+            continue;
+        ++bots;
+        ++bySide[bot->GetTeamId() == TEAM_HORDE ? 1 : 0];
+#if __has_include("CoaWorldPvpRegulars.h")
+        regulars += CoaWorldIsPvpRegular(bot->GetGUID().GetCounter());
+#endif
+        if (!RandomPlayerbotFactory::InArenaTeam(bot))
+            free.push_back(bot);
+    }
+    // The bots that live for PvP first (AiPlayerbot.CoaWorld.Pvp.RegularsPct), wherever that part is built in.
+    for (std::size_t i = free.size(); i > 1; --i)
+        std::swap(free[i - 1], free[urand(0, i - 1)]);
+#if __has_include("CoaWorldPvpRegulars.h")
+    std::stable_partition(free.begin(), free.end(),
+                          [](Player* bot) { return CoaWorldIsPvpRegular(bot->GetGUID().GetCounter()); });
+#endif
+
+    // The teams that play are a share of the bots; the others there are wait for a player.
+    CoaArenaRules::Asked const twos{sPlayerbotAIConfig.randomBotArenaTeam2v2Count,
+                                    sPlayerbotAIConfig.randomBotArenaTeam2v2Count == CoaArenaRules::TEAMS_BY_SHARE,
+                                    sPlayerbotAIConfig.randomBotAutoJoinBGRatedArena2v2Count != 0};
+    CoaArenaRules::Asked const threes{sPlayerbotAIConfig.randomBotArenaTeam3v3Count,
+                                      sPlayerbotAIConfig.randomBotArenaTeam3v3Count == CoaArenaRules::TEAMS_BY_SHARE,
+                                      sPlayerbotAIConfig.randomBotAutoJoinBGRatedArena3v3Count != 0};
+    static CoaArenaRules::Steady steady;
+    uint32 const population = steady.Update(
+        CoaArenaRules::Population(GetTargetBotCount(), sPlayerbotAIConfig.randomBotArenaPct, bots,
+                                  sPlayerbotAIConfig.randomBotArenaMaxPctOfLevel60));
+    CoaArenaRules::Teams const playing = CoaArenaRules::Playing(population, twos, threes);
+    // Each format apart: a count of the owner's own is made whole, whatever the sides.
+    RandomPlayerbotFactory::SetArenaTeamTargets(
+        {CoaArenaRules::There(playing.two, twos, bots), CoaArenaRules::There(playing.three, threes, bots)}, playing,
+        twos.ours, threes.ours, bySide);
+
+    static time_t saidAt = 0;
+    if (time(nullptr) >= saidAt + HOUR)
+    {
+        saidAt = time(nullptr);
+        auto const running = [this](BattlegroundQueueTypeId queue)
+        { return BattlegroundData[queue][CoaArenaPairing::Bracket()].ratedArenaInstanceCount; };
+        LOG_INFO("playerbots.coa", "arenas: {} matches 2v2, {} matches 3v3, teams {}/{}, {} 2v2 and {} 3v3 of them play "
+                 "between bots, {} pvp regulars of {} bots",
+                 running(BATTLEGROUND_QUEUE_2v2),
+                 running(BATTLEGROUND_QUEUE_3v3),
+                 RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_2v2) +
+                     RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_3v3),
+                 RandomPlayerbotFactory::ArenaTeamTarget(ARENA_TYPE_2v2) +
+                     RandomPlayerbotFactory::ArenaTeamTarget(ARENA_TYPE_3v3),
+                 RandomPlayerbotFactory::ArenaTeamsToPlay(ARENA_TYPE_2v2).size(),
+                 RandomPlayerbotFactory::ArenaTeamsToPlay(ARENA_TYPE_3v3).size(), regulars, bots);
+    }
+
+    // A player's friend, or a bot in the Dungeon Finder or offered by it: somebody counts on it.
+    auto const isCountedOn = [this](Player* bot)
+    {
+        if (sLFGMgr->GetState(bot->GetGUID()) != lfg::LFG_STATE_NONE || CoaLfgOfferedToOther(bot, nullptr))
+            return true;
+        return std::any_of(players.begin(), players.end(), [bot](Player* player)
+                           { return player && player->GetSocial() && player->GetSocial()->HasFriend(bot->GetGUID()); });
+    };
+
+    // Makes room for a member of that side: the last of the free bots that nobody would miss.
+    auto const makeRoom = [&](TeamId side)
+    {
+        if (currentBots.size() < GetTargetBotCount())
+            return true;
+        for (std::size_t i = free.size(); i > 0; --i)
+        {
+            Player* bot = free[i - 1];
+            PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+            uint32 const low = bot->GetGUID().GetCounter();
+            if (bot->GetTeamId() != side || !currentBots.contains(low) || !CoaWorld::IsFreeBot(bot) ||
+                CoaWorldIsBotHeld(low) || CoaBotLoan::IsWorldBotLent(bot->GetGUID()) ||
+                RandomBotLevelMgr::IsHeld(bot->GetGUID()) || sCoaMissionMgr.IsOnMission(bot) || botAI->IsInRealGuild() ||
+                botAI->HasPlayerNearby(150.0f) || isCountedOn(bot))
+                continue;
+            free.erase(free.begin() + (i - 1));
+            SetEventValue(low, "add", 0, 0);
+            currentBots.erase(low);
+            LogoutPlayerBot(bot->GetGUID());
+            return true;
+        }
+        return false;
+    };
 
     std::pair<ArenaType, uint32> const formats[] = {
         {ARENA_TYPE_2v2, sPlayerbotAIConfig.randomBotAutoJoinBGRatedArena2v2Count},
         {ARENA_TYPE_3v3, sPlayerbotAIConfig.randomBotAutoJoinBGRatedArena3v3Count},
         {ARENA_TYPE_5v5, sPlayerbotAIConfig.randomBotAutoJoinBGRatedArena5v5Count}};
-
     uint32 logins = 0;
     for (auto const& [type, count] : formats)
     {
         if (!count)
             continue;
-
-        std::vector<ObjectGuid> captains;
-        RandomPlayerbotFactory::GetBotArenaTeamCaptains(type, captains);
-        for (ObjectGuid const& captain : captains)
+        std::vector<ArenaTeam*> teams = RandomPlayerbotFactory::ArenaTeamsToPlay(type);
+        std::size_t const toPlay = teams.size();
+        // Then those a player may meet, as many as the server has teams.
+        for (ArenaTeam* team : RandomPlayerbotFactory::ArenaTeamsForPlayers(type))
+            if (teams.size() < RandomPlayerbotFactory::ArenaTeamTarget(type))
+                teams.push_back(team);
+        for (std::size_t i = 0; i < teams.size(); ++i)
         {
-            uint32 const bot = captain.GetCounter();
-            // A captain below the arena level (the realm's top level was raised, or the bot pool moved it) cannot queue.
-            CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(captain);
-            if (!entry || entry->Level < RandomPlayerbotFactory::ArenaTeamMinLevel())
-                continue;
-            if (logins >= 10 || ObjectAccessor::FindConnectedPlayer(captain) ||
-                !sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(captain)))
-                continue;
+            ArenaTeam* team = teams[i];
+            if (Player* captain = ObjectAccessor::FindConnectedPlayer(team->GetCaptain()))
+                if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(captain))
+                    // Awake between its matches, ready for the next (AllowActive). Asleep, a captain that queues its team
+                    // itself never would, not even for a player.
+                    botAI->coaArenaCaptain = i < toPlay || !CoaArenaPairing::Enabled();
 
-            if (!currentBots.contains(bot))
+            // The captain, then as many others as a match takes.
+            std::vector<ObjectGuid> members{team->GetCaptain()};
+            uint32 online = 0;
+            for (ArenaTeamMember const& member : team->GetMembers())
             {
-                SetEventValue(bot, "add", 1, sPlayerbotAIConfig.permanentlyInWorldTime);
-                SetEventValue(bot, "logout", 0, 0);
-                currentBots.insert(bot);
+                online += ObjectAccessor::FindConnectedPlayer(member.Guid) || currentBots.contains(member.Guid.GetCounter());
+                if (member.Guid != team->GetCaptain())
+                    members.push_back(member.Guid);
             }
+            for (ObjectGuid const& guid : members)
+            {
+                uint32 const low = guid.GetCounter();
+                CharacterCacheEntry const* character = sCharacterCache->GetCharacterCacheByGuid(guid);
+                if (logins >= 10 || (online >= uint32(type) && guid != team->GetCaptain()))
+                    break;
+                // One below the arena level (the realm's top level was raised, or the bot pool moved it) cannot play.
+                if (ObjectAccessor::FindConnectedPlayer(guid) || currentBots.contains(low) || !character ||
+                    character->Level < RandomPlayerbotFactory::ArenaTeamMinLevel() ||
+                    CoaWorldIsBotHeld(low) || !sPlayerbotAIConfig.IsInRandomAccountList(character->AccountId) ||
+                    !makeRoom(Player::TeamIdForRace(character->Race)))
+                    continue;
 
-            AddPlayerBot(captain, 0);
-            ++logins;
+                SetEventValue(low, "add", 1, sPlayerbotAIConfig.permanentlyInWorldTime);
+                SetEventValue(low, "logout", 0, 0);
+                currentBots.insert(low);
+                AddPlayerBot(guid, 0);
+                ++logins;
+                ++online;
+            }
         }
     }
-
     if (logins)
-        LOG_INFO("playerbots", "Arena captains brought back online: {}", logins);
+        LOG_INFO("playerbots.coa", "arenas: {} team members brought online, {} bots of {}", logins, currentBots.size(),
+                 GetTargetBotCount());
+
+    // The teams fill up here: only a login gave a bot its team, so one that reached level 60 in the world waited for its
+    // next. The world picks the PvP regulars two minutes after the start: nobody is drawn before that.
+    static uint32 passes = 0;
+    if (++passes < 4)
+        return;
+    std::array<uint32, 2> seats{RandomPlayerbotFactory::MissingArenaSeats(TEAM_ALLIANCE),
+                                RandomPlayerbotFactory::MissingArenaSeats(TEAM_HORDE)};
+    uint32 drawn = 0;
+    for (Player* bot : free)
+    {
+        uint32& left = seats[bot->GetTeamId() == TEAM_HORDE ? 1 : 0];
+        // Not one at an event or lent to another module.
+        if (!left || drawn >= 10 || CoaWorld::IsBorrowedBot(bot->GetGUID()) ||
+            CoaBotLoan::IsWorldBotLent(bot->GetGUID()))
+            continue;
+        --left;
+        ++drawn;
+        RandomPlayerbotFactory::AssignBotToArenaTeam(bot, true);
+    }
 }
 
 void RandomPlayerbotMgr::InitArenaTeams()
 {
+    // Whether the bots that live for PvP come first in the teams: that part is CoA World's, built in or not.
+#if __has_include("CoaWorldPvpRegulars.h")
+    LOG_INFO("server.loading", "coa arenas: pvp regulars: on");
+#else
+    LOG_INFO("server.loading", "coa arenas: pvp regulars: off (CoaWorldPvpRegulars.h not in this build)");
+#endif
+
     if (sPlayerbotAIConfig.deleteRandomBotArenaTeams)
     {
         RandomPlayerbotFactory::DeleteBotArenaTeams();
@@ -3069,8 +3591,8 @@ void RandomPlayerbotMgr::InitArenaTeams()
     RandomPlayerbotFactory::LoadArenaTeamData();
 
     LOG_INFO("playerbots", "Bot arena teams: 2v2={}/{}, 3v3={}/{}, 5v5={}/{}",
-             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_2v2), sPlayerbotAIConfig.randomBotArenaTeam2v2Count,
-             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_3v3), sPlayerbotAIConfig.randomBotArenaTeam3v3Count,
+             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_2v2), int32(sPlayerbotAIConfig.randomBotArenaTeam2v2Count),
+             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_3v3), int32(sPlayerbotAIConfig.randomBotArenaTeam3v3Count),
              RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_5v5), sPlayerbotAIConfig.randomBotArenaTeam5v5Count);
 }
 
@@ -3252,6 +3774,13 @@ void RandomPlayerbotMgr::Randomize(Player* bot)
     if (bot->InBattleground())
         return;
 
+    // KeepRealGuildBots: a bot of a player's guild keeps its level, its place and its group.
+    if (PlayerbotFactory::IsGuildKeptBot(bot))
+    {
+        Refresh(bot);
+        return;
+    }
+
     // A bot of the pool keeps its level and role: renewed, never started over.
     if (CoaBotPool::IsBuilt(bot->GetGUID().GetCounter()))
     {
@@ -3285,6 +3814,13 @@ void RandomPlayerbotMgr::Randomize(Player* bot)
 
 void RandomPlayerbotMgr::IncreaseLevel(Player* bot)
 {
+    // KeepRealGuildBots: a bot of a player's guild keeps its level, its place and its group.
+    if (PlayerbotFactory::IsGuildKeptBot(bot))
+    {
+        Refresh(bot);
+        return;
+    }
+
     uint32 maxLevel = sPlayerbotAIConfig.randomBotMaxLevel;
     if (maxLevel > sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
         maxLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
@@ -3311,6 +3847,13 @@ void RandomPlayerbotMgr::RandomizeFirst(Player* bot)
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
     if (!botAI)
         return;
+
+    // KeepRealGuildBots: a bot of a player's guild keeps its level, its place and its group.
+    if (PlayerbotFactory::IsGuildKeptBot(bot))
+    {
+        Refresh(bot);
+        return;
+    }
 
     uint32 maxLevel = sPlayerbotAIConfig.randomBotMaxLevel;
     if (maxLevel > sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
@@ -3376,8 +3919,9 @@ void RandomPlayerbotMgr::RandomizeFirst(Player* bot)
 
     // Self-found: a new bot stays at the level it was made at, an older one at the level it earned.
     // CoA Live launch of a new realm (AiPlayerbot.CoaFreshStart.Enable): every bot, whatever the roll (no 60 on day one).
+    // CoA World: a reroll too, whatever the roll (self-found 1-59: a roll of 60 is not self-found).
     if (PlayerbotFactory::SelfFoundAt(level) || PlayerbotFactory::IsSelfFoundBot(bot) ||
-        sPlayerbotAIConfig.coaFreshStartEnable)
+        sPlayerbotAIConfig.coaFreshStartEnable || CoaWorldPopulationIsReroll(bot))
         level = bot->GetLevel();
 
     SetValue(bot, "level", level);
@@ -3419,6 +3963,13 @@ void RandomPlayerbotMgr::RandomizeMin(Player* bot)
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
     if (!botAI)
         return;
+
+    // KeepRealGuildBots: a bot of a player's guild keeps its level, its place and its group.
+    if (PlayerbotFactory::IsGuildKeptBot(bot))
+    {
+        Refresh(bot);
+        return;
+    }
 
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "RandomizeMin");
     uint32 level = sPlayerbotAIConfig.randomBotMinLevel;
@@ -3817,8 +4368,9 @@ uint32 RandomPlayerbotMgr::SetEventValue(uint32 bot, std::string const& event, u
 
     // Update in-memory cache
     std::lock_guard<std::mutex> lock(eventCacheLock);
+    // The rows are read first: a bot whose first access is a write (the arena captains at startup) hid all its others.
+    FindEvent(bot, event);
     BotEventCache& cache = eventCache[bot];
-    cache.loaded = true;
 
     if (!value)
     {
@@ -3926,7 +4478,9 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* handler, cha
         PlayerbotsDatabase.Execute(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_RANDOM_BOTS));
         {
             std::lock_guard<std::mutex> lock(sRandomPlayerbotMgr.eventCacheLock);
-            sRandomPlayerbotMgr.eventCache.clear();
+            // Known to be empty, not to be read again: the DELETE above may still be on its way.
+            for (auto& entry : sRandomPlayerbotMgr.eventCache)
+                entry.second = BotEventCache{true, {}};
         }
         LOG_INFO("playerbots", "Random bots were reset for all players. Please restart the Server.");
         return true;
@@ -4437,6 +4991,102 @@ void SwapGearSets(Player* bot)
 }
 }  // namespace
 
+namespace
+{
+// The one-time regear of the 3.7.0 stat weights: who of the bots online still waits for it, and what it cost, for the
+// line that says it is over. Marked in the world thread, geared in the maps' threads.
+struct WeightRegear
+{
+    std::mutex lock;
+    std::unordered_set<uint32> waiting;
+    uint32 done = 0;
+    uint32 totalMs = 0;
+    uint32 maxMs = 0;
+    time_t firstAt = 0;
+    time_t lastAt = 0;
+    time_t allInAt = 0;
+    time_t lookedAt = 0;
+    CoaWeightRegearLine said = CoaWeightRegearLine::None;
+};
+WeightRegear weightRegear;
+
+// Marked and within what CoaUpdateGear gears: the mark can run out or the bot turn self-found while it waits.
+bool WeightRegearPending(Player* bot)
+{
+    return bot && sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId()) &&
+           CoaWeightRegearPossible(sRandomPlayerbotMgr.GetValue(bot, "coaGearScore") == COA_GEAR_SCORE_REGEAR,
+                                   sPlayerbotAIConfig.coaGearByContent,
+                                   PlayerbotFactory::SelfFoundAt(bot->GetLevel()) || PlayerbotFactory::IsSelfFoundBot(bot) ||
+                                       PlayerbotFactory::IsGuildKeptBot(bot),
+                                   bot->GetLevel());
+}
+
+void WeightRegearWaits(uint32 bot)
+{
+    std::lock_guard<std::mutex> guard(weightRegear.lock);
+    weightRegear.waiting.insert(bot);
+}
+
+void WeightRegearDone(uint32 bot, uint32 ms)
+{
+    std::lock_guard<std::mutex> guard(weightRegear.lock);
+    weightRegear.waiting.erase(bot);
+    weightRegear.lastAt = time(nullptr);
+    if (!weightRegear.done++)
+        weightRegear.firstAt = weightRegear.lastAt;
+    weightRegear.totalMs += ms;
+    weightRegear.maxMs = std::max(weightRegear.maxMs, ms);
+}
+}  // namespace
+
+// The end of the one-time regear, said once per start (CoaWeightRegearSays): everyone geared, nobody to gear, or the
+// bots left that cannot be geared for now. The bots that come back later have theirs, and a line of their own.
+void RandomPlayerbotMgr::CoaReportWeightRegear()
+{
+    using Line = CoaWeightRegearLine;
+    std::lock_guard<std::mutex> guard(weightRegear.lock);
+    time_t const now = time(nullptr);  // under the lock: never before lastAt
+    if (weightRegear.said == Line::Over || weightRegear.said == Line::Nothing || now - weightRegear.lookedAt < MINUTE ||
+        !botsIn.Update(playerBots.size(), GetMaxAllowedBotCount(), now))
+        return;
+    weightRegear.lookedAt = now;
+    if (!weightRegear.allInAt)
+        weightRegear.allInAt = now;
+    std::erase_if(weightRegear.waiting, [this](uint32 bot)
+                  { return !WeightRegearPending(GetPlayerBot(ObjectGuid::Create<HighGuid::Player>(bot))); });
+    Line const line = CoaWeightRegearSays(weightRegear.said, weightRegear.done, weightRegear.waiting.size(),
+                                          now - std::max(weightRegear.lastAt, weightRegear.allInAt));
+    if (line == Line::None)
+        return;
+    weightRegear.said = line;
+    if (line == Line::Nothing)
+    {
+        LOG_INFO("server.loading", "coa gear: new stat weights: nothing to re-gear among the bots online");
+        return;
+    }
+    if (line == Line::StillWaiting)
+    {
+        uint32 dead = 0;
+        uint32 grouped = 0;
+        for (uint32 bot : weightRegear.waiting)
+            if (Player* player = GetPlayerBot(ObjectGuid::Create<HighGuid::Player>(bot)))
+            {
+                if (!player->IsAlive())
+                    ++dead;
+                else if (InPlayersGroup(player))
+                    ++grouped;
+            }
+        LOG_INFO("server.loading", "coa gear: new stat weights: {} bots re-geared, {} still waiting ({} dead, {} grouped "
+                 "with a player, {} busy otherwise)", weightRegear.done, weightRegear.waiting.size(), dead, grouped,
+                 weightRegear.waiting.size() - dead - grouped);
+        return;
+    }
+    LOG_INFO("server.loading", "coa gear: new stat weights: {} bots re-geared in {} min ({} ms each on average, {} ms at "
+             "most), none left among the bots online", weightRegear.done,
+             (weightRegear.lastAt - weightRegear.firstAt + 59) / MINUTE, weightRegear.totalMs / weightRegear.done,
+             weightRegear.maxMs);
+}
+
 void RandomPlayerbotMgr::CoaPrepareArenaGear(Player* bot)
 {
     uint32 const id = bot->GetGUID().GetCounter();
@@ -4465,6 +5115,9 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot, std::optional<bool> wantPvp)
     // Self-found: a bot keeps the gear it found, PvP or not.
     if (PlayerbotFactory::SelfFoundAt(bot->GetLevel()) || PlayerbotFactory::IsSelfFoundBot(bot))
         return;
+    // KeepRealGuildBots: so does a bot of a player's guild, alone, grouped or in a battleground.
+    if (PlayerbotFactory::IsGuildKeptBot(bot))
+        return;
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
     if (!botAI)
         return;
@@ -4480,6 +5133,8 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot, std::optional<bool> wantPvp)
     // others (the test servers' boss bench measures every bot in PvE gear).
     bool const pvp = wantPvp ? *wantPvp :
                      (sPlayerbotAIConfig.coaGearHighRiskPvp && bot->HasAura(COA_RULESET_HIGH_RISK)) ||
+                     // A bot of an arena team that plays stays in it between its matches (never one of the pool).
+                     (!IsRealPlayer(botAI->GetMaster()) && !InPlayersGroup(bot) && CoaArenaPairing::Plays(bot)) ||
                      bot->InBattleground() || bot->InArena() || bot->InBattlegroundQueue() ||
                      CoaBotPool::IsArenaCalled(bot->GetGUID().GetCounter());
     uint32 quality = 0;
@@ -4557,6 +5212,7 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot, std::optional<bool> wantPvp)
         return;
 
     uint32 const startedAt = getMSTime();
+    bool const newWeights = score == COA_GEAR_SCORE_REGEAR;
     if (twoSets)
     {
         SetPermanentValue(botId, GEAR_PVP, pvp);
@@ -4567,7 +5223,14 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot, std::optional<bool> wantPvp)
         SetEventValue(botId, GEAR_PVP, pvp, 30 * DAY);
         SetEventValue(botId, GEAR_SCORE, itemLevel, 30 * DAY);
     }
-    PlayerbotFactory::DestroyEquippedGear(bot);
+    // The gear worn before is no longer destroyed first: a search that found nothing left the bot with its weapon
+    // alone (Dungeon Finder, 22/12). The full search below swaps a piece only for the one it finds; what it took off
+    // goes to the bags and is destroyed at the end, and a slot it found nothing for keeps its piece.
+    std::vector<ObjectGuid> wornBefore;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD)
+            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                wornBefore.push_back(item->GetGUID());
     // The configured limit (GearLimitOf) applies to a bot out in the world, as in every other way of gearing a random
     // bot, except to the PvP gear of its rating; a bot grouped under a player follows the player's item level (dungeons and raids), never this cap.
     CoaBotPool::GearLimit const limit = CoaBotPool::GearLimitOf(botId);
@@ -4596,12 +5259,30 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot, std::optional<bool> wantPvp)
         factory.maxItemLevel = itemLevel + itemLevel * 15 * step / 100;
         factory.InitEquipment(true, false);
     }
+    // The pieces it bought that beat what the factory found go back on; what they replace goes like the rest.
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD)
+            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                wornBefore.push_back(item->GetGUID());
+    CoaKeptGear::PutBack(bot, master ? itemLevel : 0);
+    // The pieces taken off: in the bags now, destroyed as the regear always did, except those the bot bought: they wait
+    // there for the other profile.
+    for (ObjectGuid const& guid : wornBefore)
+        if (Item* item = bot->GetItemByGuid(guid))
+            if (!item->IsEquipped() && !CoaKeptGear::IsKept(item))
+                bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
     factory.InitAmmo();
     if (bot->GetLevel() >= sPlayerbotAIConfig.minEnchantingBotLevel)
         factory.ApplyEnchantAndGemsNew();
     CoaEconomy::Upkeep::Repair(bot);  // CoA Economy 3.4.6: paid with BotRepairs.Paid
-    LOG_INFO("playerbots", "coa gear: {} {} gear, item level limit {}{}, {} ms", bot->GetName(), pvp ? "PvP" : "PvE",
-             itemLevel, master ? " (grouped)" : "", GetMSTimeDiffToNow(startedAt));
+    uint32 const took = GetMSTimeDiffToNow(startedAt);
+    if (newWeights)
+    {
+        SetEventValue(botId, "coaGearedWeights370", 1, 365 * DAY);
+        WeightRegearDone(botId, took);
+    }
+    LOG_INFO("playerbots.coa", "coa gear: {} {} gear, item level limit {}{}{}, {} ms", bot->GetName(), pvp ? "PvP" : "PvE",
+             itemLevel, master ? " (grouped)" : "", newWeights ? " (new stat weights)" : "", took);
 }
 
 void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
@@ -4642,7 +5323,7 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
         uint32 const levelCap = std::min<uint32>(sPlayerbotAIConfig.randomBotMaxLevel,
                                                  sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
         if (levelCap && bot->GetLevel() > levelCap && !PlayerbotFactory::SelfFoundAt(levelCap) &&
-            !PlayerbotFactory::IsSelfFoundBot(bot) && !InPlayersGroup(bot))
+            !PlayerbotFactory::IsSelfFoundBot(bot) && !PlayerbotFactory::IsGuildKeptBot(bot) && !InPlayersGroup(bot))
         {
             uint32 const oldLevel = bot->GetLevel();
             if (bot->IsMounted())
@@ -4692,7 +5373,8 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
         for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END && !overLevel; ++slot)
             if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
                 overLevel = item->GetTemplate()->RequiredLevel > bot->GetLevel();
-        if (overLevel && !PlayerbotFactory::SelfFoundAt(bot->GetLevel()) && !PlayerbotFactory::IsSelfFoundBot(bot))
+        if (overLevel && !PlayerbotFactory::SelfFoundAt(bot->GetLevel()) && !PlayerbotFactory::IsSelfFoundBot(bot) &&
+            !PlayerbotFactory::IsGuildKeptBot(bot))
         {
             PlayerbotFactory::DestroyEquippedGear(bot);
             PlayerbotFactory factory(bot, bot->GetLevel());
@@ -4701,6 +5383,47 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
             LOG_INFO("playerbots", "coa repair: {} wore gear above level {}: geared again", bot->GetName(), bot->GetLevel());
         }
     }
+
+    // Once per bot: a self-found random bot raised by Randomize before the fix of 22/12 was left with its starting
+    // weapon alone (CoaSelfFound 0, CoaSelfFoundBotsPercent above 0); it is geared for its level, then lives self-found.
+    if (IsRandomBot(bot) && !GetValue(bot, "coaNakedGeared") && GET_PLAYERBOT_AI(bot) && !bot->InBattleground() &&
+        !bot->InArena())
+    {
+        SetEventValue(bot->GetGUID().GetCounter(), "coaNakedGeared", 1, 365 * DAY);
+        if (PlayerbotFactory::GearCoaNakedSelfFoundBot(bot))
+            LOG_INFO("playerbots", "coa repair: {} (level {}) wore its starting weapon alone: geared once for its level",
+                     bot->GetName(), bot->GetLevel());
+    }
+
+    // Once per bot: the stat weights of a few specializations changed in 3.7.0 (CoaSpecStatWeightFixes.h); a random bot
+    // of one of them still wore what the old weights chose. Its gear target is set to a value no target ever has, so
+    // CoaUpdateGear gears it again at its own level and item level, one bot at a time, and marks it done then. (A bot
+    // on its own in PvE aims at 0, which is also what an unset target reads: clearing it to 0 regeared nothing.) A
+    // self-found bot, one under level 10 and all with AiPlayerbot.CoaGearByContent = 0 are asked for as well, and
+    // geared again only once that is over. A player's alt is no random bot.
+    // It waits for a chosen specialization: GetCoaSpecStrategyFor falls back to the class default.
+    if (IsRandomBot(bot) && GET_PLAYERBOT_AI(bot))
+    {
+        uint32 const botId = bot->GetGUID().GetCounter();
+        CoaSpecStrategy const* coa = GetCoaSpecStrategyFor(bot);
+        switch (CoaWeightRegearAtLogin(GetValue(bot, "coaGearedWeights370") != 0,
+                                       GetValue(bot, "coaGearScore") == COA_GEAR_SCORE_REGEAR,
+                                       !IsCoaClass(bot) || GetAscensionActiveSpecialization(bot),
+                                       coa && CoaSpecWeightsChanged370(coa->classId, coa->specId)))
+        {
+            case CoaWeightRegearStep::Done:
+                SetEventValue(botId, "coaGearedWeights370", 1, 365 * DAY);
+                break;
+            case CoaWeightRegearStep::Ask:
+                SetEventValue(botId, "coaGearScore", COA_GEAR_SCORE_REGEAR, 365 * DAY);
+                break;
+            case CoaWeightRegearStep::Nothing:
+                break;
+        }
+    }
+    // Asked for now or in an earlier session, and geared as soon as its turn comes.
+    if (IsRandomBot(bot) && WeightRegearPending(bot))
+        WeightRegearWaits(bot->GetGUID().GetCounter());
 
     // The core resets at login the talents of a character that spent more than its level allows (bots made by older
     // versions): the bot then stood without talents until its next randomize, up to 14 days later. It picks them now.
@@ -5233,7 +5956,8 @@ void RandomPlayerbotMgr::Remove(Player* bot)
     uint32 botId = owner.GetCounter();
     {
         std::lock_guard<std::mutex> lock(eventCacheLock);
-        eventCache.erase(botId);
+        // Known to be empty, not to be read again: the DELETE above may still be on its way.
+        eventCache[botId] = BotEventCache{true, {}};
     }
 
     LogoutPlayerBot(owner);

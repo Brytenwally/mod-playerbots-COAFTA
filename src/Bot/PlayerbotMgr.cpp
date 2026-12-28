@@ -710,7 +710,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     bool addClassBot = sRandomPlayerbotMgr.IsAccountType(accountId, 2);
     // Self-found: an addclass bot keeps its own level and gear.
     if (addClassBot && master && abs((int)master->GetLevel() - (int)bot->GetLevel()) > 3 &&
-        !PlayerbotFactory::SelfFoundAt(master->GetLevel()))
+        !PlayerbotFactory::SelfFoundAt(master->GetLevel()) && !PlayerbotFactory::IsGuildKeptBot(bot))
     {
         // PlayerbotFactory factory(bot, master->GetLevel());
         // factory.Randomize(false);
@@ -937,6 +937,7 @@ std::string const PlayerbotHolder::ProcessBotCommand(std::string const cmd, Obje
                 return "The command is not allowed, use init=auto instead.";
             }
 
+            PlayerbotFactory::OrderScope const order;  // init=...: asked for, the bots of a player's guild too
             // Self-found: no init makes gear or levels for a bot.
             if (cmd.starts_with("init=") && PlayerbotFactory::SelfFoundAt(master->GetLevel()))
                 return "Self-found realm: init is disabled, bots only wear what they find.";
@@ -1270,6 +1271,8 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
             messages.push_back("Enable player botAI");
             PlayerbotsMgr::instance().AddPlayerbotData(master, true);
             GET_PLAYERBOT_AI(master)->SetMaster(master);
+            // The defaults were set before the master: out of a group, without "avoid aoe".
+            GET_PLAYERBOT_AI(master)->ResetStrategies();
             PlayerbotRepository::instance().Load(GET_PLAYERBOT_AI(master));
         }
 

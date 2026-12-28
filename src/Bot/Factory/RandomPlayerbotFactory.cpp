@@ -8,6 +8,7 @@
 #include "RandomPlayerbotFactory.h"
 
 #include "CoaBotPool.h"
+#include "CoaArenaRules.h"
 #include "AccountMgr.h"
 #include "ArenaTeamMgr.h"
 #include "CharacterCache.h"
@@ -15,6 +16,7 @@
 #include "CoaBotRaces.h"
 #include "CoaReborn.h"
 #include "CoaWildcard.h"
+#include "CoaWorldBots.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "DatabaseEnv.h"
@@ -616,6 +618,16 @@ void RandomPlayerbotFactory::CreateRandomBots()
         std::string loginDBName = LoginDatabase.GetConnectionInfo()->database;
         std::string characterDBName = CharacterDatabase.GetConnectionInfo()->database;
 
+        // The arena teams led by a bot with a player in them go to that player: without their captain, the core disbands
+        // them at the next start.
+        std::string const botAccountIds = "(SELECT id FROM " + loginDBName + ".account WHERE username LIKE '{}%%')";
+        CharacterDatabase.DirectExecute(
+            "UPDATE arena_team t JOIN characters k ON k.guid = t.captainGuid JOIN (SELECT m.arenaTeamId, MIN(m.guid) AS guid "
+            "FROM arena_team_member m JOIN characters c ON c.guid = m.guid WHERE c.account NOT IN " + botAccountIds +
+            " GROUP BY m.arenaTeamId) p ON p.arenaTeamId = t.arenaTeamId SET t.captainGuid = p.guid WHERE k.account IN " +
+            botAccountIds,
+            sPlayerbotAIConfig.randomBotAccountPrefix, sPlayerbotAIConfig.randomBotAccountPrefix);
+
         // Delete all characters from bot accounts
         CharacterDatabase.Execute("DELETE FROM characters WHERE account IN (SELECT id FROM " + loginDBName + ".account WHERE username LIKE '{}%%')",
             sPlayerbotAIConfig.randomBotAccountPrefix.c_str());
@@ -674,11 +686,15 @@ void RandomPlayerbotFactory::CreateRandomBots()
         CharacterDatabase.Execute("DELETE FROM mail WHERE receiver NOT IN (SELECT guid FROM characters)");
         CharacterDatabase.Execute("DELETE FROM mail_items WHERE receiver NOT IN (SELECT guid FROM characters)");
 
-        // Clean up guild data
-        CharacterDatabase.Execute("DELETE FROM guild WHERE leaderguid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM guild_bank_eventlog WHERE guildid NOT IN (SELECT guildid FROM guild)");
-        CharacterDatabase.Execute("DELETE FROM guild_member WHERE guildid NOT IN (SELECT guildid FROM guild) OR guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM guild_rank WHERE guildid NOT IN (SELECT guildid FROM guild)");
+        // Clean up guild data. The bots leave their guilds first, then only a guild left without a member goes: one a
+        // player joined stays, and when a bot led it the core gives it a new leader at the next start (Guild::Validate).
+        CharacterDatabase.Execute("DELETE FROM guild_member WHERE guid NOT IN (SELECT guid FROM characters)");
+        CharacterDatabase.Execute("DELETE FROM guild WHERE guildid NOT IN (SELECT guildid FROM guild_member)");
+        CharacterDatabase.Execute("DELETE FROM guild_member WHERE guildid NOT IN (SELECT guildid FROM guild)");
+        for (char const* table : {"guild_rank", "guild_eventlog", "guild_bank_eventlog", "guild_bank_tab",
+                                  "guild_bank_item", "guild_bank_right"})
+            CharacterDatabase.Execute("DELETE FROM " + std::string(table) +
+                                      " WHERE guildid NOT IN (SELECT guildid FROM guild)");
 
         // Clean up petition data
         CharacterDatabase.Execute("DELETE FROM petition WHERE ownerguid NOT IN (SELECT guid FROM characters)");
@@ -896,7 +912,12 @@ void RandomPlayerbotFactory::CreateRandomBots()
         Field* fields = result->Fetch();
         uint32 accountId = fields[0].Get<uint32>();
 
-        sPlayerbotAIConfig.randomBotAccounts.push_back(accountId);
+        // Run again by a reload, with the map threads reading the set: the ids it already holds are not written again.
+        if (!sPlayerbotAIConfig.randomBotAccountSet.contains(accountId))
+        {
+            sPlayerbotAIConfig.randomBotAccounts.push_back(accountId);
+            sPlayerbotAIConfig.randomBotAccountSet.insert(accountId);
+        }
 
         uint32 count = AccountMgr::GetCharactersCount(accountId);
         if (count >= 10)
@@ -908,6 +929,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
         {
             nameCached = true;
             LOG_INFO("playerbots", "Creating cache for names per gender and race...");
+            std::unordered_set<std::string> const gone = CoaWorld::GoneNames();
             QueryResult result = CharacterDatabase.Query("SELECT name, gender FROM playerbots_names");
             if (!result)
             {
@@ -919,7 +941,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
                 Field* fields = result->Fetch();
                 std::string name = fields[0].Get<std::string>();
                 NameRaceAndGender raceAndGender = static_cast<NameRaceAndGender>(fields[1].Get<uint8>());
-                if (sObjectMgr->CheckPlayerName(name) == CHAR_NAME_SUCCESS)
+                if (!gone.contains(name) && sObjectMgr->CheckPlayerName(name) == CHAR_NAME_SUCCESS)
                 {
                     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHECK_NAME);
                     stmt->SetData(0, name);
@@ -1014,6 +1036,43 @@ void RandomPlayerbotFactory::CreateRandomBots()
             sPlayerbotAIConfig.randomBotAccounts.size(), totalRandomBotChars);
 }
 
+std::vector<uint8> RandomPlayerbotFactory::CoaBirthClasses()
+{
+    // FTA has no Hero.
+    bool const reborn = IsRebornRealm();
+    std::vector<uint8> classes;
+    for (uint8 cls = CLASS_WARRIOR; cls < MAX_CLASSES; ++cls)
+    {
+        if (cls == CLASS_DEATH_KNIGHT || !((1 << (cls - 1)) & CLASSMASK_ALL_PLAYABLE) || !sChrClassesStore.LookupEntry(cls))
+            continue;
+        if (cls <= 32 && ((1u << (cls - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK)))
+            continue;
+        if (reborn ? !IsRebornClass(cls) : (sPlayerbotAIConfig.coaClassesOnly && !IsAscensionClass(cls)))
+            continue;
+        classes.push_back(cls);
+    }
+    return classes;
+}
+
+uint32 RandomPlayerbotFactory::CoaCreateCharacter(
+    uint32 accountId, uint8 cls, std::unordered_map<NameRaceAndGender, std::vector<std::string>>& names)
+{
+    std::unique_ptr<WorldSession> session = std::make_unique<WorldSession>(
+        accountId, "", 0x0, nullptr, SEC_PLAYER, EXPANSION_WRATH_OF_THE_LICH_KING, time_t(0), LOCALE_enUS, 0, false,
+        false, 0);
+    RandomPlayerbotFactory factory;
+    Player* bot = factory.CreateRandomBot(session.get(), cls, names);
+    if (!bot)
+        return 0;
+    uint32 const guid = bot->GetGUID().GetCounter();
+    bot->SaveToDB(true, false);
+    sCharacterCache->AddCharacterCacheEntry(bot->GetGUID(), accountId, bot->GetName(), bot->getGender(), bot->getRace(),
+                                            bot->getClass(), bot->GetLevel());
+    bot->CleanupsBeforeDelete();
+    delete bot;
+    return guid;
+}
+
 std::string const RandomPlayerbotFactory::CreateRandomGuildName()
 {
     std::string guildName = "";
@@ -1078,6 +1137,9 @@ void RandomPlayerbotFactory::LoadArenaTeamData()
             continue;
 
         ArenaType type = static_cast<ArenaType>(team->GetType());
+        // The personal team of the rated solo queue ("<name> 2v2", the core's) is no team to fill, nor one of the count.
+        if (_configTargets[type] && IsPersonalArenaTeam(team, entry->Name))
+            continue;
         _botArenaTeamRegistry[type].push_back(id);
     }
 
@@ -1088,11 +1150,11 @@ void RandomPlayerbotFactory::LoadArenaTeamData()
     {
         if (CoaBotPool::Enabled() || target > 0 || _botArenaTeamRegistry[type].empty())
             continue;
+        uint32 disbanded = 0;
         for (uint32 teamId : _botArenaTeamRegistry[type])
-            if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId))
-                team->Disband(nullptr);
-        LOG_INFO("playerbots", "Disbanded {} random bot {}v{} arena teams (count set to 0)",
-                 _botArenaTeamRegistry[type].size(), uint32(type), uint32(type));
+            disbanded += DisbandBotArenaTeam(sArenaTeamMgr->GetArenaTeamById(teamId));
+        LOG_INFO("server.loading", "Disbanded {} random bot {}v{} arena teams (count set to 0), {} kept with a player in them",
+                 disbanded, uint32(type), uint32(type), _botArenaTeamRegistry[type].size() - disbanded);
         _botArenaTeamRegistry[type].clear();
     }
 
@@ -1131,8 +1193,218 @@ uint32 RandomPlayerbotFactory::ArenaTeamMinLevel()
     return std::min<uint32>(70, sPlayerbotAIConfig.randomBotMaxLevel);
 }
 
-void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot)
+// The team of one the core makes for its rated solo queue ("<name> 1v1", 2v2 or 3v3): nobody else plays in it.
+bool RandomPlayerbotFactory::IsPersonalArenaTeam(ArenaTeam* team, std::string const& captain)
 {
+    return team->GetMembersSize() == 1 && CoaArenaRules::IsSoloName(team->GetName(), captain);
+}
+
+// The team of a bot in that slot, 0 for none or for its own of the rated solo queue.
+static uint32 ArenaTeamIn(Player* bot, uint8 slot)
+{
+    uint32 teamId = bot->GetArenaTeamId(slot);
+    if (!teamId)
+        teamId = sCharacterCache->GetCharacterArenaTeamIdByGuid(bot->GetGUID(), slot);
+    ArenaTeam* team = teamId ? sArenaTeamMgr->GetArenaTeamById(teamId) : nullptr;
+    return team && !RandomPlayerbotFactory::IsPersonalArenaTeam(team, bot->GetName()) ? teamId : 0;
+}
+
+bool RandomPlayerbotFactory::InArenaTeam(Player* bot)
+{
+    return CoaArenaRules::InTeam([bot](uint8 slot) { return ArenaTeamIn(bot, slot) != 0; });
+}
+
+// A player's friend in a team a bot leads: who joins it is theirs to say.
+bool RandomPlayerbotFactory::HasPlayerMember(ArenaTeam* team)
+{
+    for (ArenaTeamMember const& member : team->GetMembers())
+        if (!sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(member.Guid)))
+            return true;
+    return false;
+}
+
+bool RandomPlayerbotFactory::GroupedWithPlayer(Player* bot)
+{
+    Group* group = bot ? bot->GetGroup() : nullptr;
+    if (group)
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            if (!sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
+                return true;
+    return false;
+}
+
+// The only way a team of bots is disbanded: never one with a player in it, whatever the counts and
+// DeleteRandomBotArenaTeams say. A player lost the team, and its rating, at a restart.
+bool RandomPlayerbotFactory::DisbandBotArenaTeam(ArenaTeam* team)
+{
+    if (!team || HasPlayerMember(team))
+        return false;
+    team->Disband(nullptr);
+    return true;
+}
+
+// The core gives the team of a deleted captain to nobody and disbands it at the next start.
+void RandomPlayerbotFactory::PassArenaTeams(ObjectGuid deleted)
+{
+    for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
+    {
+        if (team->GetCaptain() != deleted)
+            continue;
+        for (ArenaTeamMember const& member : team->GetMembers())
+            if (member.Guid != deleted &&
+                !sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(member.Guid)))
+            {
+                team->SetCaptain(member.Guid);
+                break;
+            }
+    }
+}
+
+// The side of a team: its captain's.
+static TeamId SideOf(ArenaTeam* team)
+{
+    CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
+    return entry ? Player::TeamIdForRace(entry->Race) : TEAM_NEUTRAL;
+}
+
+// The bots' teams as CoaArenaRules::PlanOf takes them, in the order of ARENA_FORMATS. teams: the same, for the caller.
+static constexpr std::array<ArenaType, 3> ARENA_FORMATS{ARENA_TYPE_2v2, ARENA_TYPE_3v3, ARENA_TYPE_5v5};
+
+std::vector<CoaArenaRules::Format> RandomPlayerbotFactory::ArenaFormats(std::array<std::vector<ArenaTeam*>, 3>& teams)
+{
+    std::vector<CoaArenaRules::Format> formats;
+    for (std::size_t i = 0; i < ARENA_FORMATS.size(); ++i)
+    {
+        ArenaType const type = ARENA_FORMATS[i];
+        CoaArenaRules::Format format;
+        format.size = uint32(type);
+        for (uint32 teamId : _botArenaTeamRegistry[type])
+            if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId))
+            {
+                teams[i].push_back(team);
+                format.teams.push_back({uint32(team->GetMembersSize()), uint32(SideOf(team)), HasPlayerMember(team)});
+            }
+        auto const target = _sideTargets.find(type);
+        format.bySide = target != _sideTargets.end();
+        if (format.bySide)
+            format.perSide = target->second;
+        else
+            format.both = ArenaTeamTarget(type);
+        formats.push_back(std::move(format));
+    }
+    return formats;
+}
+
+uint32 RandomPlayerbotFactory::MissingArenaSeats(TeamId side)
+{
+    std::array<std::vector<ArenaTeam*>, 3> teams;
+    std::vector<CoaArenaRules::Format> const formats = ArenaFormats(teams);
+    uint32 missing = 0;
+    for (std::size_t i = 0; i < formats.size(); ++i)
+    {
+        CoaArenaRules::Plan const plan = CoaArenaRules::PlanOf(formats, i, uint32(side), _sideSeats);
+        for (std::size_t team : plan.fill)
+            missing += formats[i].size - formats[i].teams[team].members;
+        missing += plan.make * formats[i].size;
+    }
+    return missing;
+}
+
+uint32 RandomPlayerbotFactory::ArenaTeamTarget(ArenaType type)
+{
+    auto const set = _teamTargets.find(type);
+    if (set != _teamTargets.end())
+        return set->second;
+    return _configTargets[type] == CoaArenaRules::TEAMS_BY_SHARE ? CoaArenaRules::TEAMS_BEFORE : _configTargets[type];
+}
+
+uint32 RandomPlayerbotFactory::ArenaTeamShare(ArenaType type)
+{
+    auto const share = _teamShares.find(type);
+    return share != _teamShares.end() ? share->second : ArenaTeamTarget(type);
+}
+
+// The teams of that type still to make for bots of that side.
+uint32 RandomPlayerbotFactory::NewArenaTeams(ArenaType type, TeamId side)
+{
+    std::array<std::vector<ArenaTeam*>, 3> teams;
+    std::vector<CoaArenaRules::Format> const formats = ArenaFormats(teams);
+    std::size_t const which = std::find(ARENA_FORMATS.begin(), ARENA_FORMATS.end(), type) - ARENA_FORMATS.begin();
+    return which < formats.size() ? CoaArenaRules::PlanOf(formats, which, uint32(side), _sideSeats).make : 0;
+}
+
+bool RandomPlayerbotFactory::KeptForArena(Player* bot)
+{
+    std::array<uint32, CoaArenaRules::TEAM_SLOTS> teams{};
+    for (uint8 slot = 0; slot < CoaArenaRules::TEAM_SLOTS; ++slot)
+        teams[slot] = ArenaTeamIn(bot, slot);
+    std::lock_guard<std::mutex> guard(_idleTeamsLock);
+    return CoaArenaRules::Kept(teams, [](uint32 teamId) { return _idleTeams.contains(teamId); });
+}
+
+void RandomPlayerbotFactory::SetArenaTeamTargets(CoaArenaRules::Teams const& there, CoaArenaRules::Teams const& playing,
+                                                 bool ours2v2, bool ours3v3, std::array<uint32, 2> const& bots)
+{
+    // Those disbanded since.
+    for (auto& [type, ids] : _botArenaTeamRegistry)
+        std::erase_if(ids, [](uint32 teamId) { return !sArenaTeamMgr->GetArenaTeamById(teamId); });
+
+    std::array<std::vector<ArenaTeam*>, 3> teams;
+    std::vector<CoaArenaRules::Format> formats = ArenaFormats(teams);
+    CoaArenaRules::SetTargets(formats[0], formats[1], there.two, there.three, ours2v2, ours3v3, bots);
+    _sideSeats = {bots[0] / 2, bots[1] / 2};
+    _sideTargets.clear();
+    for (std::size_t i : {0u, 1u})
+    {
+        CoaArenaRules::Format const& format = formats[i];
+        if (format.bySide)
+            _sideTargets[ARENA_FORMATS[i]] = format.perSide;
+        uint32 const target = format.bySide ? format.perSide[0] + format.perSide[1] : format.both;
+        _teamTargets[ARENA_FORMATS[i]] = target;
+        _teamShares[ARENA_FORMATS[i]] = std::min(target, i ? playing.three : playing.two);
+    }
+    std::unordered_map<uint32, uint32> away;
+    for (ArenaType type : ARENA_FORMATS)
+        for (ArenaTeam* team : ArenaTeamsToPlay(type))
+        {
+            uint32 online = 0;
+            for (ArenaTeamMember const& member : team->GetMembers())
+                online += ObjectAccessor::FindConnectedPlayer(member.Guid) != nullptr;
+            if (online < uint32(type))
+                away[team->GetId()] = _awayPasses[team->GetId()] + 1;
+        }
+    _awayPasses = std::move(away);
+    for (ArenaType type : ARENA_FORMATS)
+    {
+        std::vector<ArenaTeam*> const whole = WholeArenaTeams(type);
+        std::unordered_set<uint32>& plays = _playingTeams[type];
+        plays.clear();
+        for (std::size_t i = 0; i < whole.size() && i < ArenaTeamShare(type); ++i)
+            plays.insert(whole[i]->GetId());
+    }
+
+    // The teams that no longer fill up, and once those that play are all there, every other one: their members are free
+    // for the rest (KeptForArena).
+    std::unordered_set<uint32> idle;
+    for (std::size_t i = 0; i < formats.size(); ++i)
+        for (std::size_t team : CoaArenaRules::Idle(formats, i, _sideSeats))
+            idle.insert(teams[i][team]->GetId());
+    for (std::size_t i = 0; i < formats.size(); ++i)
+        if (std::unordered_set<uint32> const& plays = _playingTeams[ARENA_FORMATS[i]];
+            plays.size() >= ArenaTeamShare(ARENA_FORMATS[i]))
+            for (std::size_t team = 0; team < teams[i].size(); ++team)
+                if (!formats[i].teams[team].withPlayer && !plays.contains(teams[i][team]->GetId()))
+                    idle.insert(teams[i][team]->GetId());
+    std::lock_guard<std::mutex> guard(_idleTeamsLock);
+    _idleTeams = std::move(idle);
+}
+
+void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot, bool drawn)
+{
+    // RandomPlayerbotMgr::KeepArenaTeamsOnline draws them each minute, in its order; a login no longer comes first.
+    if (!drawn && sPlayerbotAIConfig.randomBotJoinBG)
+        return;
+
     if (!sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId()))
         return;
 
@@ -1142,11 +1414,8 @@ void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot)
     if (bot->GetLevel() < ArenaTeamMinLevel())
         return;
 
-    for (uint32 arena_slot = 0; arena_slot < MAX_ARENA_SLOT; ++arena_slot)
-    {
-        if (bot->GetArenaTeamId(arena_slot))
-            return;
-    }
+    if (InArenaTeam(bot))
+        return;
 
     PlayerbotWorldThreadProcessor::instance().QueueOperation(
         std::make_unique<ArenaTeamAssignOperation>(bot->GetGUID()));
@@ -1155,12 +1424,8 @@ void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot)
 void RandomPlayerbotFactory::AssignBotToArenaTeamInternal(Player* bot)
 {
     // Check if bot has team, only one per bot to avoid queue conflicts
-    for (uint32 arena_slot = 0; arena_slot < MAX_ARENA_SLOT; ++arena_slot)
-    {
-        if (bot->GetArenaTeamId(arena_slot) ||
-            sCharacterCache->GetCharacterArenaTeamIdByGuid(bot->GetGUID(), arena_slot))
-            return;
-    }
+    if (InArenaTeam(bot))
+        return;
 
     TeamId const botTeam = bot->GetTeamId();
 
@@ -1206,7 +1471,9 @@ void RandomPlayerbotFactory::AssignBotToArenaTeamInternal(Player* bot)
     // No joinable team available, create one if under target count
     for (ArenaType type : order)
     {
-        if (GetBotArenaTeamCount(type) < _configTargets[type])
+        // Its solo team may hold that slot.
+        if (NewArenaTeams(type, botTeam) &&
+            !sCharacterCache->GetCharacterArenaTeamIdByGuid(bot->GetGUID(), ArenaTeam::GetSlotByType(type)))
         {
             CreateBotArenaTeam(bot, type);
             return;
@@ -1253,34 +1520,52 @@ uint32 RandomPlayerbotFactory::GetBotArenaTeamCount(ArenaType type)
     return it != _botArenaTeamRegistry.end() ? static_cast<uint32>(it->second.size()) : 0;
 }
 
-void RandomPlayerbotFactory::GetBotArenaTeamCaptains(ArenaType type, std::vector<ObjectGuid>& out)
+// The full teams of bots, those to play first (CoaArenaRules::Order).
+std::vector<ArenaTeam*> RandomPlayerbotFactory::WholeArenaTeams(ArenaType type)
 {
-    auto it = _botArenaTeamRegistry.find(type);
-    if (it == _botArenaTeamRegistry.end())
-        return;
+    std::vector<ArenaTeam*> teams;
+    std::vector<CoaArenaRules::Whole> whole;
+    std::unordered_set<uint32> const& plays = _playingTeams[type];
+    for (uint32 teamId : _botArenaTeamRegistry[type])
+    {
+        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
+        if (!team || team->GetMembersSize() < uint32(type) || HasPlayerMember(team))
+            continue;
+        uint32 online = 0;
+        for (ArenaTeamMember const& member : team->GetMembers())
+            online += ObjectAccessor::FindConnectedPlayer(member.Guid) != nullptr;
+        auto const away = _awayPasses.find(teamId);
+        whole.push_back({online, plays.contains(teamId), away != _awayPasses.end() ? away->second : 0});
+        teams.push_back(team);
+    }
+    std::vector<ArenaTeam*> ordered;
+    for (std::size_t team : CoaArenaRules::Order(whole, uint32(type)))
+        ordered.push_back(teams[team]);
+    return ordered;
+}
 
-    for (uint32 teamId : it->second)
-        if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId))
-            out.push_back(team->GetCaptain());
+std::vector<ArenaTeam*> RandomPlayerbotFactory::ArenaTeamsToPlay(ArenaType type)
+{
+    std::vector<ArenaTeam*> teams = WholeArenaTeams(type);
+    std::erase_if(teams, [&](ArenaTeam* team) { return !_playingTeams[type].contains(team->GetId()); });
+    return teams;
+}
+
+std::vector<ArenaTeam*> RandomPlayerbotFactory::ArenaTeamsForPlayers(ArenaType type)
+{
+    std::vector<ArenaTeam*> teams = WholeArenaTeams(type);
+    std::erase_if(teams, [&](ArenaTeam* team) { return _playingTeams[type].contains(team->GetId()); });
+    return teams;
 }
 
 void RandomPlayerbotFactory::CollectJoinableBotArenaTeams(ArenaType type, TeamId faction, std::vector<ArenaTeam*>& out)
 {
-    auto it = _botArenaTeamRegistry.find(type);
-    if (it == _botArenaTeamRegistry.end())
-        return;
-
-    uint32 const capacity = static_cast<uint32>(type);
-    for (uint32 teamId : it->second)
-    {
-        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
-        if (!team || team->GetMembersSize() >= capacity)
-            continue;
-
-        CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
-        if (entry && Player::TeamIdForRace(entry->Race) == faction)
-            out.push_back(team);
-    }
+    std::array<std::vector<ArenaTeam*>, 3> teams;
+    std::vector<CoaArenaRules::Format> const formats = ArenaFormats(teams);
+    std::size_t const which = std::find(ARENA_FORMATS.begin(), ARENA_FORMATS.end(), type) - ARENA_FORMATS.begin();
+    if (which < formats.size())
+        for (std::size_t team : CoaArenaRules::PlanOf(formats, which, uint32(faction), _sideSeats).fill)
+            out.push_back(teams[which][team]);
 }
 
 void RandomPlayerbotFactory::DeleteBotArenaTeams()
@@ -1294,15 +1579,14 @@ void RandomPlayerbotFactory::DeleteBotArenaTeams()
             teamsToDisband.push_back(id);
     }
 
+    uint32 disbanded = 0;
     for (uint32 teamId : teamsToDisband)
-    {
-        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
-        if (team)
-            team->Disband(nullptr);
-    }
+        disbanded += DisbandBotArenaTeam(sArenaTeamMgr->GetArenaTeamById(teamId));
 
     _botArenaTeamRegistry.clear();
-    LOG_INFO("playerbots", "Deleted {} random bot arena teams", teamsToDisband.size());
+    _playingTeams.clear();
+    LOG_INFO("server.loading", "Deleted {} random bot arena teams, {} kept with a player in them", disbanded,
+             teamsToDisband.size() - disbanded);
 }
 
 bool RandomPlayerbotFactory::CoaArenaTeamNamesLeft() { return !_availableArenaTeamNames.empty(); }

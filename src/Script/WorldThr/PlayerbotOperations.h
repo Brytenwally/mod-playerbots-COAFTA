@@ -7,6 +7,10 @@
 #ifndef PLAYERBOTS_PLAYERBOTOPERATIONS_H
 #define PLAYERBOTS_PLAYERBOTOPERATIONS_H
 
+#include "CoaArenaPairing.h"
+#include "CoaArenaRules.h"
+#include "CoaBotLoan.h"
+#include "CoaWorldBots.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GuildMgr.h"
@@ -317,6 +321,18 @@ public:
             return false;
         }
 
+        // A bot at an event (a city raid, an invasion), lent to another module or grouped with a player is not taken from
+        // it. When the server pairs the teams, nor is one in a fight, in a dungeon or in the Dungeon Finder.
+        if (!CoaArenaRules::MayGather(m_leaderGuid, m_memberGuids, [](ObjectGuid const& guid)
+                                      { return CoaArenaPairing::Enabled()
+                                                   ? !CoaArenaPairing::Ready(ObjectAccessor::FindPlayer(guid))
+                                                   : CoaWorld::IsBorrowedBot(guid) || CoaBotLoan::IsWorldBotLent(guid) ||
+                                                         CoaArenaPairing::InGroupOfPlayer(ObjectAccessor::FindPlayer(guid)); }))
+        {
+            CoaArenaPairing::Refused(m_arenaTeamId);
+            return false;
+        }
+
         // Step 1: Remove all members from their existing groups
         for (ObjectGuid const& memberGuid : m_memberGuids)
         {
@@ -367,7 +383,7 @@ public:
                 continue;
             }
 
-            // An arena group is the team's size, no more (as BGJoinAction::gatherArenaTeam stopped at it).
+            // An arena group is the team's size, no more (CoaArenaPairing sends that many).
             if (newGroup->GetMembersCount() >= m_requiredSize)
                 break;
 
@@ -426,6 +442,7 @@ public:
 
         LOG_INFO("playerbots", "Team #{} <{}> Group is ready for match with {} members",
                 m_arenaTeamId, m_arenaTeamName, newGroup->GetMembersCount());
+        CoaArenaPairing::Formed(m_arenaTeamId, newGroup->GetGUID());
         return true;
     }
 

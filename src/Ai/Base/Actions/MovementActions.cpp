@@ -4,8 +4,12 @@
  * or (at your option) any later version.
  */
 
+#include "CoaMsTimeRules.h"
 #include "MovementActions.h"
 #include "Ai/Coa/Combat/PullGuard/CoaPullGuardSightRule.h"
+#include "Ai/Coa/Combat/PullGuard/CoaQuietWayRule.h"
+#include "Ai/Coa/Combat/PullGuard/CoaReachPathRule.h"
+#include "CoaLava.h"
 #include <algorithm>
 #include "SpellMgr.h"
 #include "GridNotifiersImpl.h"
@@ -17,11 +21,17 @@
 #include "FleeManager.h"
 #include "FtaMarkers.h"
 #include "GameObject.h"
+#include "Group.h"
 #include "CoaRealPlayerSight.h"
 #include "CoaSafeMove.h"
 #include "CoaBotWhy.h"
 #include "CoaMoveAudit.h"
 #include "CoaSafeMoveRules.h"
+#include "CoaHazard.h"
+#include "CoaManastormZones.h"
+#include "Ai/Base/Actions/CoaStepOutRule.h"
+#include "Ai/Coa/Combat/Telegraph/CoaTelegraphRule.h"
+#include "Ai/Coa/Combat/WakingTears/CoaWakingTears.h"
 #include "DBCStores.h"
 #include "RandomPlayerbotMgr.h"
 #include "LastMovementValue.h"
@@ -52,6 +62,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
+#include <list>
 #include <string>
 
 MovementAction::MovementAction(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
@@ -190,10 +201,10 @@ bool CoaHakkarSiphon(Player* bot)
            (sPlayerbotAIConfig.coaCombatZulGurubEnable && bot->FindNearestCreature(92005, 200.0f) != nullptr);
 }
 
-std::vector<CoaGround> CoaHostileGround(Player* bot)
+std::vector<CoaGround> CoaHostileGround(Player* bot, bool openWorld)
 {
     std::vector<CoaGround> zones;
-    if (!sPlayerbotAIConfig.autoAvoidAoe || !bot->GetMap()->IsDungeon())
+    if (!sPlayerbotAIConfig.autoAvoidAoe || (!openWorld && !bot->GetMap()->IsDungeon()))
         return zones;
 
     constexpr float searchRadius = 50.0f;
@@ -233,6 +244,10 @@ std::vector<CoaGround> CoaHostileGround(Player* bot)
         if (hurts)
             zones.push_back({area->GetPositionX(), area->GetPositionY(), radius});
     }
+    for (CoaWakingTearsRule::Tear const& tear : CoaWakingTears::Around(bot))
+        zones.push_back({tear.x, tear.y, CoaWakingTearsRule::RADIUS});
+    for (CoaManastormZones::Spot const& spot : CoaManastormZones::Around(bot))
+        zones.push_back({spot.x, spot.y, spot.hit});
     return zones;
 }
 
@@ -258,9 +273,11 @@ bool CoaSegmentCrossesGround(std::vector<CoaGround> const& zones, float x0, floa
     return false;
 }
 
-bool MovementAction::IsBodyPullRisk(float x, float y, float z)
+// `forcedAway`: a tank that flees does not mean to pull, and a world boss is met among the packs of the open world.
+bool MovementAction::IsBodyPullRisk(float x, float y, float z, bool forcedAway)
 {
-    if (!sPlayerbotAIConfig.coaBodyPullGuard || !bot->GetMap()->IsDungeon() || PlayerbotAI::IsTank(bot))
+    if (!sPlayerbotAIConfig.coaBodyPullGuard ||
+        (!forcedAway && (!bot->GetMap()->IsDungeon() || PlayerbotAI::IsTank(bot))))
         return false;
 
     // In a fight the healers and damage dealers keep out of every pack that is not part of it yet; only the tank
@@ -337,7 +354,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
     // CoA: no walk into or through an enemy ground effect from outside it: at Venoxis, bots stepped out of a Toxic Cloud
     // or an Acid Pool and walked back in 66 times in 157 s, on their way to the boss, the tank's attacker or the tank
-    // (ladiabale, ZG 22/10). Fleeing (forced) and moves of a bot already standing in one are left alone.
+    // (player report, ZG 22/10). Fleeing (forced) and moves of a bot already standing in one are left alone.
     if (priority != MovementPriority::MOVEMENT_FORCED && bot->GetMap()->IsDungeon() && bot->GetMapId() == mapId)
     {
         std::vector<CoaGround> const zones = CoaHostileGround(bot);
@@ -972,6 +989,81 @@ bool MovementAction::MoveTo(WorldObject* target, float distance, MovementPriorit
     return MoveTo(target->GetMapId(), dx, dy, dz, false, false, false, false, priority);
 }
 
+// Whether the way to an engaged enemy comes within an idle pack's aggro, and the bot still waits for a clear one
+// (CoaReachPathRule). A tank goes: it decides what joins. Nor behind a tank who is a player: the group keeps up with
+// them.
+bool MovementAction::WaitsForPackOnWay(Unit* target, PathGenerator const& path)
+{
+    namespace Rule = CoaReachPathRule;
+    Map* map = bot->GetMap();
+    if (!sPlayerbotAIConfig.coaReachPathGuard || !map->IsDungeon() || map->IsRaid() ||
+        !target->IsInCombat() || !target->IsHostileTo(bot) || PlayerbotAI::IsTank(bot) || PlayerTanksHere())
+        return false;
+    return IdlePackOnWay(target, path) && Rule::KeepsWaiting(botAI->coaPackOnWay, getMSTime());
+}
+
+// The same for a healer on its way to an ally (CoaQuietWayRule), who is reached at once in danger.
+bool MovementAction::WaitsToHeal(Unit* target, PathGenerator const& path)
+{
+    Map* map = bot->GetMap();
+    if (!sPlayerbotAIConfig.coaCombatQuietWayEnable || !map->IsDungeon() || map->IsRaid())
+        return false;
+    Player* ally = target->ToPlayer();
+    if (!CoaQuietWayRule::HealerLooks(
+            {PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot), bot->IsInCombat(), PlayerTanksHere()},
+            {ally && bot->IsInSameGroupWith(ally), target->GetHealthPct()}) ||
+        !IdlePackOnWay(target, path))
+        return false;
+    uint32 const now = getMSTime();
+    CoaReachPathRule::Wait& wait = botAI->coaPackOnWay;
+    bool const waits = CoaReachPathRule::KeepsWaiting(wait, now);
+    if (waits && wait.since == now)
+        LOG_INFO("playerbots.coa", "[quiet way] {} waits: an idle pack beside its way to heal {}", bot->GetName(),
+                 target->GetName());
+    return waits;
+}
+
+bool MovementAction::PlayerTanksHere()
+{
+    if (Group* group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource();
+                member && member->IsInMap(bot) && IsRealPlayer(member) && PlayerbotAI::IsTank(member))
+                return true;
+    return false;
+}
+
+// Whether a way comes within the aggro of an idle pack (CoaReachPathRule).
+bool MovementAction::IdlePackOnWay(WorldObject* target, PathGenerator const& path)
+{
+    namespace Rule = CoaReachPathRule;
+    std::vector<Rule::Point> way;
+    for (G3D::Vector3 const& p : path.GetPath())
+        way.push_back({p.x, p.y, p.z});
+    std::vector<Rule::Point> const samples = Rule::Samples(way);
+    Rule::Point const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+
+    for (ObjectGuid const& guid : AI_VALUE(GuidVector, "possible targets no los"))
+    {
+        Creature* creature = botAI->GetCreature(guid);
+        if (!creature || !Rule::Watched({creature == target, creature->IsAlive(), creature->IsInCombat(),
+                                         creature->HasReactState(REACT_AGGRESSIVE),
+                                         creature->IsNeutralToAll() || creature->IsCivilian(),
+                                         creature->IsHostileTo(bot)}))
+            continue;
+
+        // As Creature::CanStartAttack: distance, height, then sight.
+        Rule::Pack pack;
+        pack.at = {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()};
+        pack.reach = creature->GetAggroRange(bot) + creature->m_CombatDistance + creature->GetObjectSize();
+        pack.height = creature->CanFly() ? 0.0f : CREATURE_Z_ATTACK_RANGE + creature->m_CombatDistance;
+        for (Rule::Point const& p : samples)
+            if (Rule::Reaches(pack, here, p) && creature->IsWithinLOS(p.x, p.y, p.z))
+                return true;
+    }
+    return false;
+}
+
 bool MovementAction::ReachCombatTo(Unit* target, float distance)
 {
     if (!IsMovingAllowed(target))
@@ -1024,7 +1116,11 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     //     return false;
 
     path.ShortenPathUntilDist(G3D::Vector3(tx, ty, tz), shortenTo);
+    if (WaitsForPackOnWay(target, path) || WaitsToHeal(target, path))
+        return false;
     G3D::Vector3 endPos = path.GetPath().back();
+    if (CoaLava::StaysOutOf(bot, endPos.x, endPos.y, endPos.z))
+        return false;
     return MoveTo(target->GetMapId(), endPos.x, endPos.y, endPos.z, false, false, false, false,
                   MovementPriority::MOVEMENT_COMBAT, true);
 }
@@ -1076,7 +1172,7 @@ bool MovementAction::IsDuplicateMove(float x, float y, float z)
     LastMovement& lastMove = *context->GetValue<LastMovement&>("last movement");
 
     // heuristic 5s
-    if (lastMove.msTime + sPlayerbotAIConfig.maxWaitForMove < getMSTime() ||
+    if (CoaMsTime::Elapsed(lastMove.msTime, getMSTime()) > uint32(sPlayerbotAIConfig.maxWaitForMove) ||
         lastMove.lastMoveShort.GetExactDist(x, y, z) > 0.01f)
         return false;
 
@@ -1091,7 +1187,8 @@ bool MovementAction::IsWaitingForLastMove(MovementPriority priority)
         return false;
 
     // heuristic 5s
-    if (lastMove.lastdelayTime + lastMove.msTime > getMSTime())
+    if (lastMove.lastdelayTime > 0.0f &&
+        CoaMsTime::Elapsed(lastMove.msTime, getMSTime()) < uint32(lastMove.lastdelayTime))
         return true;
 
     return false;
@@ -1733,16 +1830,31 @@ void MovementAction::ClearIdleState()
     context->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 }
 
-bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+bool MovementAction::MoveAway(Unit* target, float distance, bool backwards,
+                              std::vector<CoaRetreatPullGuardRule::Hazard> const* hazards, bool keepLevel)
 {
     if (!target)
     {
         return false;
     }
-    float init_angle = target->GetAngle(bot);
-    for (float delta = 0; delta <= M_PI / 2; delta += M_PI / 8)
+
+    bool const grounded = keepLevel && bot->GetMap()->IsDungeon() && !bot->GetVehicle() && !bot->GetTransport() &&
+                          !bot->IsFlying() && !bot->isSwimming() && !bot->IsFalling() &&
+                          !(bot->GetLiquidData().Status & MAP_LIQUID_STATUS_IN_CONTACT);
+
+    // CoA retreat pull guard: a step whose path crosses an idle pack's aggro sphere is put aside; if every step is,
+    // the least deep one is taken rather than none (a ranged bot left standing in melee is worse).
+    bool const guard = hazards && !hazards->empty();
+    struct AsideStep
     {
-        float angle = init_angle + delta;
+        float x, y, z;
+        bool exact;
+    };
+    std::vector<AsideStep> aside;
+    std::vector<float> asidePenalty;
+
+    auto tryAngle = [&](float angle) -> bool
+    {
         float dx = bot->GetPositionX() + cos(angle) * distance;
         float dy = bot->GetPositionY() + sin(angle) * distance;
         float dz = bot->GetPositionZ();
@@ -1756,8 +1868,29 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
             dz = bot->GetPositionZ();
             exact = false;
         }
-        if (MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
-                   backwards))
+        // A place the check refused can lie over a ledge, and one it accepted on the floor below: steeper than 45
+        // degrees down.
+        if (grounded && (!exact || bot->GetPositionZ() - dz > bot->GetExactDist2d(dx, dy)))
+            return false;
+        if (guard)
+        {
+            float const penalty = CoaRetreatPullGuardRule::StepPenalty(
+                *hazards, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), dx, dy, dz);
+            if (penalty > 0.0f)
+            {
+                aside.push_back({dx, dy, dz, exact});
+                asidePenalty.push_back(penalty);
+                return false;
+            }
+        }
+        return MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT,
+                      false, backwards);
+    };
+
+    float init_angle = target->GetAngle(bot);
+    for (float delta = 0; delta <= M_PI / 2; delta += M_PI / 8)
+    {
+        if (tryAngle(init_angle + delta))
         {
             return true;
         }
@@ -1765,25 +1898,32 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
         {
             continue;
         }
-        exact = true;
-        angle = init_angle - delta;
-        dx = bot->GetPositionX() + cos(angle) * distance;
-        dy = bot->GetPositionY() + sin(angle) * distance;
-        dz = bot->GetPositionZ();
-        if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
-                                                            bot->GetPositionZ(), dx, dy, dz))
-        {
-            // disable prediction if position is invalid
-            dx = bot->GetPositionX() + cos(angle) * distance;
-            dy = bot->GetPositionY() + sin(angle) * distance;
-            dz = bot->GetPositionZ();
-            exact = false;
-        }
-        if (MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
-                   backwards))
+        if (tryAngle(init_angle - delta))
         {
             return true;
         }
+    }
+
+    while (!aside.empty())
+    {
+        std::size_t const i = CoaRetreatPullGuardRule::LeastBadStep(asidePenalty);
+        AsideStep const step = aside[i];
+        if (MoveTo(target->GetMapId(), step.x, step.y, step.z, false, false, true, step.exact,
+                   MovementPriority::MOVEMENT_COMBAT, false, backwards))
+        {
+            return true;
+        }
+        aside.erase(aside.begin() + i);
+        asidePenalty.erase(asidePenalty.begin() + i);
+    }
+
+    // Standing off the mesh (on an object, a hole in the map's data) every check fails: the moves as before then.
+    if (grounded)
+    {
+        PathGenerator here(bot);
+        here.CalculatePath(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), false);
+        if (here.GetPathType() & (PATHFIND_NOPATH | PATHFIND_NOT_USING_PATH | PATHFIND_FARFROMPOLY_START))
+            return MoveAway(target, distance, backwards, hazards, false);
     }
     return false;
 }
@@ -2033,9 +2173,67 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
     }
 }
 
+namespace
+{
+    // An idle hostile mob that a retreat step could pull: alive, not fighting, not passive, hostile to the bot, not
+    // a player's pet or totem, not the bot's own target, within the search radius.
+    struct CoaRetreatIdleHostileCheck
+    {
+        Player* bot;
+        Unit* target;
+        float range;
+
+        bool operator()(Creature* creature) const
+        {
+            return creature != target && creature->IsAlive() && !creature->IsInCombat() &&
+                   bot->IsWithinDistInMap(creature, range) && !creature->HasReactState(REACT_PASSIVE) &&
+                   !creature->IsImmuneToPC() && !creature->IsCharmedOwnedByPlayerOrPlayer() &&
+                   creature->IsHostileTo(bot);
+        }
+    };
+}
+
+std::vector<CoaRetreatPullGuardRule::Hazard> const& FleeAction::RetreatHazards(Unit* target)
+{
+    uint32 const now = getMSTime();
+    if (retreatHazardsValid && retreatHazardsTarget == target->GetGUID() && retreatHazardsMap == bot->GetMapId() &&
+        getMSTimeDiff(retreatHazardsMs, now) < CoaRetreatPullGuardRule::CACHE_MS &&
+        bot->GetExactDist2d(retreatHazardsX, retreatHazardsY) < CoaRetreatPullGuardRule::CACHE_MOVED_YARDS)
+        return retreatHazards;
+
+    retreatHazards.clear();
+    retreatHazardsValid = true;
+    retreatHazardsTarget = target->GetGUID();
+    retreatHazardsMs = now;
+    retreatHazardsMap = bot->GetMapId();
+    retreatHazardsX = bot->GetPositionX();
+    retreatHazardsY = bot->GetPositionY();
+
+    // Bounded search: the flee step plus the largest aggro radius (45 yd), not the visibility range.
+    float const range = CoaRetreatPullGuardRule::SearchRadius(sPlayerbotAIConfig.fleeDistance);
+    std::list<Creature*> mobs;
+    CoaRetreatIdleHostileCheck check{bot, target, range};
+    Acore::CreatureListSearcher<CoaRetreatIdleHostileCheck> searcher(bot, mobs, check);
+    Cell::VisitObjects(bot, searcher, range);
+
+    for (Creature* mob : mobs)
+    {
+        // The core starts the fight within GetAggroRange + m_CombatDistance (Creature::CanStartAttack).
+        float const radius = mob->GetAggroRange(bot) + mob->m_CombatDistance;
+        if (radius > 0.0f)
+            retreatHazards.push_back({mob->GetPositionX(), mob->GetPositionY(), mob->GetPositionZ(), radius});
+    }
+    return retreatHazards;
+}
+
 bool FleeAction::Execute(Event /*event*/)
 {
-    return MoveAway(AI_VALUE(Unit*, "current target"), sPlayerbotAIConfig.fleeDistance, true);
+    Unit* target = AI_VALUE(Unit*, "current target");
+    std::vector<CoaRetreatPullGuardRule::Hazard> const* hazards = nullptr;
+    // CoA retreat pull guard: grouped healers and damage dealers only; the tank chooses what it pulls.
+    if (target && sPlayerbotAIConfig.coaLiveRetreatPullGuard && bot->GetGroup() && !PlayerbotAI::IsTank(bot))
+        hazards = &RetreatHazards(target);
+    return MoveAway(target, sPlayerbotAIConfig.fleeDistance, true, hazards, true);
 }
 
 bool FleeAction::isUseful()
@@ -2060,7 +2258,7 @@ bool FleeWithPetAction::Execute(Event /*event*/)
 
 bool AvoidAoeAction::isUseful()
 {
-    if (getMSTime() - moveInterval < uint32(lastMoveTimer))
+    if (CoaMsTime::Elapsed(lastMoveTimer, getMSTime()) < uint32(moveInterval))
         return false;
 
     GuidVector traps = AI_VALUE(GuidVector, "nearest trap with damage");
@@ -2071,21 +2269,27 @@ bool AvoidAoeAction::isUseful()
 bool AvoidAoeAction::Execute(Event /*event*/)
 {
     // Case #1: Aura with dynamic object (e.g. rain of fire)
-    if (AvoidAuraWithDynamicObj())
-    {
-        return true;
-    }
     // Case #2: Trap game object with spell (e.g. lava bomb)
-    if (AvoidGameObjectWithDamage())
-    {
-        return true;
-    }
     // Case #3: Trigger npc (e.g. Lesser shadow fissure)
-    if (AvoidUnitWithDamageAura())
-    {
-        return true;
-    }
-    return false;
+    endsOutside = false;
+    bool const moved = AvoidAuraWithDynamicObj() || AvoidGameObjectWithDamage() || AvoidUnitWithDamageAura();
+
+    // The core holds a point move until the channel ends (PointMovementGenerator): the bot had its way out and stood in
+    // the fire channelling. Its channel stops only once that move is made, and ends outside the effect. Idea: mod-playerbots #3132 (Timo425).
+    if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+        if (CoaStepOutRule::StopsChannel(moved && endsOutside, bot->IsMovementPreventedByCasting(),
+                                         bot->HasSpell(channel->GetSpellInfo()->Id)))
+            bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+
+    return moved;
+}
+
+void AvoidAoeAction::NoteFled(Position const& center, float radius)
+{
+    // The point the move was given, as MoveTo recorded it.
+    LastMovement const& move = AI_VALUE(LastMovement&, "last movement");
+    CoaStepOutRule::Circle const area{center.GetPositionX(), center.GetPositionY(), radius + bot->GetObjectSize()};
+    endsOutside = CoaStepOutRule::EndsOutside(area, move.lastMoveToX, move.lastMoveToY);
 }
 
 bool AvoidAoeAction::AvoidAuraWithDynamicObj()
@@ -2127,9 +2331,12 @@ bool AvoidAoeAction::AvoidAuraWithDynamicObj()
     }
     std::ostringstream name;
     name << spellInfo->SpellName[LOCALE_enUS];  // << "] (aura)";
-    // Forced: a running combat move (a 30 yd reach melee) held the flee back for its estimated time (ladiabale, ZG).
-    if (FleePosition(dynOwner->GetPosition(), radius, 1000, MovementPriority::MOVEMENT_FORCED))
+    // Out onto a spot really outside the cloud first (StepOutOfCloud); the old flee only when none is clear.
+    // Forced: a running combat move (a 30 yd reach melee) held the flee back for its estimated time (report, ZG).
+    if (StepOutOfCloud(dynOwner, radius) ||
+        FleePosition(dynOwner->GetPosition(), radius, 1000, MovementPriority::MOVEMENT_FORCED))
     {
+        NoteFled(dynOwner->GetPosition(), radius);
         if (sPlayerbotAIConfig.tellWhenAvoidAoe && lastTellTimer < time(NULL) - 10)
         {
             lastTellTimer = time(NULL);
@@ -2198,6 +2405,7 @@ bool AvoidAoeAction::AvoidGameObjectWithDamage()
         name << spellInfo->SpellName[LOCALE_enUS];  // << "] (object)";
         if (FleePosition(go->GetPosition(), radius))
         {
+            NoteFled(go->GetPosition(), radius);
             if (sPlayerbotAIConfig.tellWhenAvoidAoe && lastTellTimer < time(NULL) - 10)
             {
                 lastTellTimer = time(NULL);
@@ -2265,6 +2473,7 @@ bool AvoidAoeAction::AvoidUnitWithDamageAura()
                         name << triggerSpellInfo->SpellName[LOCALE_enUS];  //<< "] (unit)";
                         if (FleePosition(unit->GetPosition(), radius))
                         {
+                            NoteFled(unit->GetPosition(), radius);
                             if (sPlayerbotAIConfig.tellWhenAvoidAoe && lastTellTimer < time(NULL) - 10)
                             {
                                 lastTellTimer = time(NULL);
@@ -2333,7 +2542,7 @@ Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
             continue;
         }
         Position fleePos{dx, dy, dz};
-        // Not into another ground effect: 91 pool entries at Hakkar came from fleeing one pool into the next (ladiabale).
+        // Not into another ground effect: 91 pool entries at Hakkar came from fleeing one pool into the next (report).
         if (!zones.empty() && CoaInGround(zones, dx, dy) &&
             std::hypot(dx - pos.GetPositionX(), dy - pos.GetPositionY()) > radius + 1.5f)
             continue;
@@ -2402,7 +2611,7 @@ Position MovementAction::BestPositionForRangedToFlee(Position pos, float radius)
             continue;
         }
         Position fleePos{dx, dy, dz};
-        // Not into another ground effect: 91 pool entries at Hakkar came from fleeing one pool into the next (ladiabale).
+        // Not into another ground effect: 91 pool entries at Hakkar came from fleeing one pool into the next (report).
         if (!zones.empty() && CoaInGround(zones, dx, dy) &&
             std::hypot(dx - pos.GetPositionX(), dy - pos.GetPositionY()) > radius + 1.5f)
             continue;
@@ -2435,7 +2644,7 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
 {
     std::list<FleeInfo>& infoList = AI_VALUE(std::list<FleeInfo>&, "recently flee info");
 
-    if (!infoList.empty() && infoList.back().timestamp + minInterval > getMSTime())
+    if (!infoList.empty() && CoaMsTime::Elapsed(infoList.back().timestamp, getMSTime()) < uint32(minInterval))
         return false;
 
     Position bestPos;
@@ -2455,7 +2664,7 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
             uint32 curTS = getMSTime();
             while (!infoList.empty())
             {
-                if (infoList.size() > 10 || infoList.front().timestamp + 5000 < curTS)
+                if (infoList.size() > 10 || CoaMsTime::Elapsed(infoList.front().timestamp, curTS) > 5000)
                 {
                     infoList.pop_front();
                 }
@@ -2477,7 +2686,7 @@ bool MovementAction::CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList
     curAngle = Position::NormalizeOrientation(curAngle);
     while (!infoList.empty())
     {
-        if (infoList.size() > 10 || infoList.front().timestamp + 5000 < curTS)
+        if (infoList.size() > 10 || CoaMsTime::Elapsed(infoList.front().timestamp, curTS) > 5000)
         {
             infoList.pop_front();
         }
@@ -2489,7 +2698,7 @@ bool MovementAction::CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList
     for (FleeInfo& info : infoList)
     {
         // more than 5 sec
-        if (info.timestamp + 5000 < curTS)
+        if (CoaMsTime::Elapsed(info.timestamp, curTS) > 5000)
         {
             continue;
         }
@@ -2503,9 +2712,147 @@ bool MovementAction::CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList
     return true;
 }
 
+// The telegraph markers (CoaTelegraphRule) around the bot, as keep-out circles. "avoid aoe" ignores them (a dummy
+// aura, not a periodic one) and "coa combat telegraph" ignores the clouds: a step out of a cloud into a marker was
+// answered by a step out of the marker back into the cloud, every tick. Kept out of the step-out spots here, the bot
+// lands outside both and neither fires again.
+static void CoaTelegraphCircles(Player* bot, std::vector<CoaStepOutRule::Circle>& circles)
+{
+    constexpr float searchRadius = 30.0f;
+    std::list<WorldObject*> objs;
+    Acore::AllWorldObjectsInRange check(bot, searchRadius);
+    Acore::WorldObjectListSearcher<Acore::AllWorldObjectsInRange> searcher(bot, objs, check, GRID_MAP_TYPE_MASK_DYNAMICOBJECT);
+    Cell::VisitObjects(bot, searcher, searchRadius);
+    for (WorldObject* obj : objs)
+    {
+        DynamicObject* marker = obj->ToDynObject();
+        if (!marker || !marker->IsInWorld())
+            continue;
+        CoaTelegraphRule::Telegraph const* telegraph = CoaTelegraphRule::Find(marker->GetSpellId());
+        if (!telegraph || marker->GetRadius() <= 0.0f)
+            continue;
+        // MustLeave measures GetDistance2d, which takes off both object sizes: put them back for a centre distance.
+        circles.push_back({marker->GetPositionX(), marker->GetPositionY(),
+                           CoaTelegraphRule::SafeDistance(*telegraph, marker->GetRadius()) + bot->GetObjectSize() +
+                               marker->GetObjectSize()});
+    }
+}
+
+bool MovementAction::StepOutOfCloud(DynamicObject* cloud, float radius)
+{
+    // Adapted from mod-playerbots #3090 (StepOutOfArea): FleePosition walks a fixed step from the bot, left or right
+    // of its target, and never checks the spot against the cloud, so from near the centre it ended inside it.
+    std::list<FleeInfo>& infoList = AI_VALUE(std::list<FleeInfo>&, "recently flee info");
+    if (!infoList.empty() && CoaMsTime::Elapsed(infoList.back().timestamp, getMSTime()) < 1000)
+        return false;
+
+    namespace Rule = CoaStepOutRule;
+    // The reach of the in-cloud test of "avoid aoe" (GetDistance takes off both object sizes).
+    Rule::Circle const area{cloud->GetPositionX(), cloud->GetPositionY(),
+                            radius + bot->GetObjectSize() + cloud->GetObjectSize()};
+    std::vector<Rule::Circle> others;
+    for (CoaGround const& ground : CoaHostileGround(bot))
+        others.push_back({ground.x, ground.y, ground.radius + 1.5f + 0.5f});  // CoaInGround's reach and margin
+    CoaTelegraphCircles(bot, others);
+
+    Unit* target = AI_VALUE(Unit*, "current target");
+    Rule::Role role = Rule::Role::None;
+    Rule::Target aim;
+    if (target)
+    {
+        aim.present = true;
+        aim.x = target->GetPositionX();
+        aim.y = target->GetPositionY();
+        if (botAI->IsMelee(bot))
+        {
+            // A tank counts even while it lost aggro for a moment (a taunt swap): it never steps toward its target.
+            bool const tanking = PlayerbotAI::IsTank(bot) ||
+                                 (target->GetVictim() == bot && !target->isFrozen() && !target->HasRootAura());
+            role = tanking ? Rule::Role::Tank : Rule::Role::Melee;
+            aim.meleeReach = bot->GetMeleeRange(target);
+            if (sPlayerbotAIConfig.coaCombatMoltenCoreEnable &&
+                Rule::TakesBossOut(cloud->GetSpellId(), target->GetEntry(),
+                                   PlayerbotAI::IsTank(bot) && target->GetVictim() == bot))
+                aim.bossRoom = aim.meleeReach;
+        }
+        else
+        {
+            role = Rule::Role::Ranged;
+            aim.minRange = target->GetCombatReach() + sPlayerbotAIConfig.tooCloseDistance;
+            aim.maxRange = target->GetCombatReach() + sPlayerbotAIConfig.spellDistance;
+        }
+    }
+    // On the centre every way out is the same walk: away from the target, else behind the bot.
+    float const fallback = target ? target->GetAngle(bot) : bot->GetOrientation() + float(M_PI);
+    std::vector<Rule::Spot> const spots =
+        Rule::StepOutSpots(area, others, bot->GetPositionX(), bot->GetPositionY(), fallback, role, aim);
+    if (spots.empty())
+        return false;
+
+    // The ground hazards guard (CoaHazardVacate) leaves a registered pulse at rung 55, below "avoid aoe": a spot in
+    // one of its keep-outs or danger bands would have it walk the bot off again on arrival. Same test as its own.
+    CoaHazard::LiveSet const live = CoaHazard::Sample(bot);
+
+    auto const stepTo = [&](float x, float y, float z)
+    {
+        // Forced, as the flee it replaces: MoveTo then skips the body pull guard, which is weighed below instead.
+        if (!MoveTo(bot->GetMapId(), x, y, z, false, false, true, false, MovementPriority::MOVEMENT_FORCED))
+            return false;
+        uint32 const now = getMSTime();
+        while (!infoList.empty() && (infoList.size() > 10 || CoaMsTime::Elapsed(infoList.front().timestamp, now) > 5000))
+            infoList.pop_front();
+        infoList.push_back({cloud->GetPosition(), radius, bot->GetAngle(x, y), now});
+        return true;
+    };
+
+    bool haveRisky = false;
+    float riskyX = 0.0f, riskyY = 0.0f, riskyZ = 0.0f;
+    for (Rule::Spot const& spot : spots)
+    {
+        float x = spot.x;
+        float y = spot.y;
+        float z = bot->GetPositionZ();
+        if (!CheckLastFlee(bot->GetAngle(x, y), infoList))
+            continue;
+        if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
+                                                            bot->GetPositionZ(), x, y, z))
+            continue;
+        // The collision check follows the mesh, which can run down a steep side: a step out stays on the same
+        // ground, nothing steeper than 45 degrees from the bot.
+        if (std::fabs(z - bot->GetPositionZ()) > bot->GetExactDist2d(x, y))
+            continue;
+        // A wall can cut the step short: check again where it ended.
+        if (!Rule::Clear(area, others, x, y))
+            continue;
+        // Cut short, the boss would stop in the cloud after all: another way round, else the plain step out.
+        if (spot.tier < 0 && std::hypot(x - area.x, y - area.y) < Rule::BossOutRing(area.r, aim.bossRoom) - 1.0f)
+            continue;
+        if (!live.empty() && (CoaHazard::PointIsHot(live, x, y, z) || CoaHazard::PointIsInVacateBand(live, x, y, z)))
+            continue;
+        // A spot by an idle pack (IsBodyPullRisk) is taken only when no other is clear: out of the cloud by a pack
+        // still beats the old flee, which never asked. The tank's longer walk with the boss is never worth a pack.
+        if (IsBodyPullRisk(x, y, z, spot.tier < 0))
+        {
+            if (spot.tier < 0)
+                continue;
+            if (!haveRisky)
+            {
+                haveRisky = true;
+                riskyX = x;
+                riskyY = y;
+                riskyZ = z;
+            }
+            continue;
+        }
+        if (stepTo(x, y, z))
+            return true;
+    }
+    return haveRisky && stepTo(riskyX, riskyY, riskyZ);
+}
+
 bool CombatFormationMoveAction::isUseful()
 {
-    if (getMSTime() - moveInterval < uint32(lastMoveTimer))
+    if (CoaMsTime::Elapsed(lastMoveTimer, getMSTime()) < uint32(moveInterval))
         return false;
 
     if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr)
@@ -2866,7 +3213,36 @@ bool MoveToLootAction::Execute(Event /*event*/)
     if (!loot.IsLootPossible(bot))
         return false;
 
-    return MoveNear(loot.GetWorldObject(bot), sPlayerbotAIConfig.contactDistance);
+    WorldObject* object = loot.GetWorldObject(bot);
+    // Beside an idle pack: wait a little for the way to clear, then pass this loot for a while (CoaQuietWayRule).
+    if (sPlayerbotAIConfig.coaCombatQuietWayEnable && object && bot->GetMap()->IsDungeon() &&
+        !bot->GetMap()->IsRaid() && !bot->IsInCombat())
+    {
+        PathGenerator path(bot);
+        path.CalculatePath(object->GetPositionX(), object->GetPositionY(), object->GetPositionZ(), false);
+        if ((path.GetPathType() & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)) && IdlePackOnWay(object, path))
+        {
+            uint32 const now = getMSTime();
+            bool const waits = CoaReachPathRule::KeepsWaiting(packOnWay, now);
+            if (waits && packOnWay.since == now)
+            {
+                LOG_INFO("playerbots.coa", "[quiet way] {} waits: an idle pack beside its way to loot {}",
+                         bot->GetName(), object->GetName());
+                // On its way already when the pack came: it stops there, once; the group's own moves go on.
+                if (bot->isMoving())
+                    bot->StopMoving();
+            }
+            if (!waits)
+            {
+                LOG_INFO("playerbots.coa", "[quiet way] {} passes the loot of {}", bot->GetName(), object->GetName());
+                AI_VALUE(LootObjectStack*, "available loot")->Pass(loot.guid, CoaQuietWayRule::LOOT_PASS_MS);
+                context->GetValue<LootObject>("loot target")->Set(LootObject());
+            }
+            return false;
+        }
+    }
+
+    return MoveNear(object, sPlayerbotAIConfig.contactDistance);
 }
 
 bool MoveOutOfEnemyContactAction::Execute(Event /*event*/)

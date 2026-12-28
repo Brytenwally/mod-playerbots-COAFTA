@@ -6,8 +6,10 @@
 
 #include "StatsWeightCalculator.h"
 #include "AiFactory.h"
+#include "CoaEquipPickRules.h"
 #include "CoaSpecLookup.h"
 #include "CoaSpecStatWeights.h"
+#include "CoaStatWeights.h"
 #include "CoaSpecialization.h"
 #include "CoaWildcard.h"
 #include "DBCStores.h"
@@ -72,6 +74,28 @@ StatsWeightCalculator::StatsWeightCalculator(Player* player) : player_(player)
     lvl = player->GetLevel();
     tab = AiFactory::GetPlayerSpecTab(player);
     collector_ = std::make_unique<StatsCollector>(type_, cls);
+
+    // The collector type comes from the role: a CoA healer or caster whose weights take attack power (Cultist Heretic,
+    // the hybrids) never saw it from an "Equip:" spell, nor a Sentinel its ranged attack power (review, 23/12).
+    if (!(type_ & (CollectorType::MELEE | CollectorType::RANGED)) &&
+        (IsAscensionCustomClassId(cls) || IsWildcardHeroBot(player)))
+        if (CoaSpecStrategy const* coa = GetCoaSpecStrategyFor(player))
+            if (CoaSpecStats const* stats = GetCoaSpecStats(coa->classId, coa->specId))
+            {
+                collector_->countsAttackPower = CoaSpecWeightOf(stats, STATS_TYPE_ATTACK_POWER) > 0.0f;
+                collector_->countsRangedAttackPower =
+                    collector_->countsAttackPower && CoaSpecWeightOf(stats, STATS_TYPE_RANGED_DPS) > 0.0f;
+            }
+
+    // The weights this alt's player set: attack power given a positive one is collected too, ranged attack power with it
+    // when the ranged weapon's damage counts.
+    own_weights_ = CoaStatWeights::Of(player);
+    if (!own_weights_.empty() && !(type_ & (CollectorType::MELEE | CollectorType::RANGED)))
+    {
+        float const attackPower = WeightOf(STATS_TYPE_ATTACK_POWER);
+        collector_->countsAttackPower = attackPower > 0.0f;
+        collector_->countsRangedAttackPower = attackPower > 0.0f && WeightOf(STATS_TYPE_RANGED_DPS) >= 0.05f;
+    }
 
     if (cls == CLASS_DEATH_KNIGHT && tab == DEATH_KNIGHT_TAB_UNHOLY)
         hitOverflowType_ = CollectorType::SPELL;
@@ -299,7 +323,7 @@ int32 StatsWeightCalculator::PickBestRandomPropertyId(uint32 itemId)
 }
 
 // Without a floor on stamina the best suffix is the one with the most damage or healing stat: bots wore "glass
-// cannon" suffixes (Resinate). Stamina weighs at least 0.6 of the main stat, 1.2 for a tank, whose defense, dodge
+// cannon" suffixes (player report). Stamina weighs at least 0.6 of the main stat, 1.2 for a tank, whose defense, dodge
 // and parry weigh at least 0.8 of it. Spirit is left as the spec weighs it.
 void StatsWeightCalculator::ApplySuffixSurvivalFloors()
 {
@@ -314,6 +338,9 @@ void StatsWeightCalculator::ApplySuffixSurvivalFloors()
     if (tank)
         for (StatsType stat : {STATS_TYPE_DEFENSE, STATS_TYPE_DODGE, STATS_TYPE_PARRY})
             stats_weights_[stat] = std::max(stats_weights_[stat], mainStat * 0.8f);
+    // What the alt's player set stays as set.
+    for (auto const& [stat, weight] : own_weights_)
+        stats_weights_[stat] = weight;
 }
 
 void StatsWeightCalculator::GenerateWeights(Player* player)
@@ -321,6 +348,15 @@ void StatsWeightCalculator::GenerateWeights(Player* player)
     GenerateBasicWeights(player);
     GenerateAdditionalWeights(player);
     ApplyWeightFinetune(player);
+    for (auto const& [stat, weight] : own_weights_)
+        stats_weights_[stat] = weight;
+}
+
+float StatsWeightCalculator::WeightOf(StatsType stat)
+{
+    Reset();
+    GenerateWeights(player_);
+    return stat < STATS_TYPE_MAX ? stats_weights_[stat] : 0.0f;
 }
 
 void StatsWeightCalculator::GenerateBasicWeights(Player* player)
@@ -356,6 +392,9 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
                     stats_weights_[stats->weights[i].stat] += stats->weights[i].weight;
                     shoots |= stats->weights[i].stat == STATS_TYPE_RANGED_DPS;
                 }
+                ForEachCoaPassiveWeight(
+                    stats->classId, stats->specId, [player](uint32 passive) { return player->HasSpell(passive); },
+                    [this](StatsType stat, float weight) { stats_weights_[stat] += weight; });
 
                 // A spec that never shoots judges a bow by its stats alone: the 0.01 per DPS point, scaled
                 // up by item level and quality, let a Defiance tank need Venomstrike, a bow with no stats,
@@ -726,9 +765,9 @@ void StatsWeightCalculator::GenerateAdditionalWeights(Player* player)
     }
 
     if (pvpSpec_ && !exclude_resilience_)
-        stats_weights_[STATS_TYPE_RESILIENCE] += 7.0f;
+        stats_weights_[STATS_TYPE_RESILIENCE] += CoaEquipPickRules::PVP_RESILIENCE_WEIGHT;
     else if (!pvpSpec_)
-        stats_weights_[STATS_TYPE_RESILIENCE] -= 3.0f;
+        stats_weights_[STATS_TYPE_RESILIENCE] += CoaEquipPickRules::PVE_RESILIENCE_WEIGHT;
 }
 
 void StatsWeightCalculator::CalculateItemSetMod(Player* player, ItemTemplate const* proto)

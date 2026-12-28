@@ -316,7 +316,7 @@ namespace CoaHazardData
     // (2105418) until it despawns. Nothing to fight (copied from the WotLK Flame Orb 30702,
     // unselectable): leave it once, every role. The pulse radius is not read here; 6yd
     // vacate plus the default bands is a guess to check on the bench.
-    inline constexpr std::array<CoaHazardEmitter, 14> kEmitters = {{
+    inline constexpr std::array<CoaHazardEmitter, 17> kEmitters = {{
         //                    radius  zBand  vacate  hold  slack
         { 578, 28166, /*Unstable Sphere    (leave once)  */  6.0f,  8.0f,  8.0f, 2.0f, 6.0f },
         { 668, 36954, /*Lich King, Remorseless Winter    */ 12.0f, 10.0f,  0.0f, 2.0f, 6.0f },
@@ -332,6 +332,12 @@ namespace CoaHazardData
         { 230, 108982, /*Ironhand Guardian (IP, avoided) */ 30.0f, 12.0f,  0.0f, 2.0f, 6.0f },
         { 230,  8982, /*Ironhand Guardian (avoided)      */ 30.0f, 12.0f,  0.0f, 2.0f, 6.0f },
         { 409, 80644, /*Gehennas Flame Orb (CoA, leave)  */  8.0f,  8.0f,  6.0f, 2.0f, 6.0f },
+        // CoA: Aku'mai's Shadow Pools (Heroic, Mythic), three every 25 s under three players, for 20 s. An
+        // unselectable creature that casts Consumption (64208, 5yd) every second from its script.
+        { 48, 9604829, /*Shadow Pool, Heroic (leave)     */  7.0f,  8.0f,  5.0f, 2.0f, 4.0f },
+        { 48, 9504829, /*Shadow Pool, Mythic (leave)     */  7.0f,  8.0f,  5.0f, 2.0f, 4.0f },
+        // Ouro's dirt mounds: Quake (26093), about 750 within 8yd every second while they roam.
+        { 531, 15712, /*Dirt Mound          (leave)      */ 10.0f,  8.0f,  8.0f, 2.0f, 6.0f },
     }};
 
     // ---- the ground-pool table ------------------------------------------
@@ -658,7 +664,7 @@ namespace CoaHazardData
     //
     // vacate 10 is the aura; hold 2 reads in danger inside 12yd; slack 6 aims the step at
     // 16yd, outside the 13yd placement radius.
-    inline constexpr std::array<CoaGroundHazard, 17> kGroundHazards = {{
+    inline constexpr std::array<CoaGroundHazard, 24> kGroundHazards = {{
         //                   radius  zBand  vacate  hold  slack
         // Cloud of Disease — the pool a dying Diseased Ghoul (10495) leaves.
         { 289, 17742, 8.0f, 6.0f, 5.0f, 2.0f, 6.0f },
@@ -692,6 +698,13 @@ namespace CoaHazardData
         { 668, 72362, 6.0f, 6.0f, 3.0f, 2.0f, 6.0f },
         // Rain of Fire -- Gehennas', on a random raid member every 6s.
         { 409, 19717, 13.0f, 6.0f, 10.0f, 2.0f, 6.0f },
+        // CoA Combat (not in Dungeon Clear 2.9.4) -- the rain CoA's Gehennas drops on his tank (D0..D3): 10yd too, for
+        // 20 s, 1,000 to 2,000 fire a second. Same row: the tank who holds him leaves by "avoid aoe" first (rung 90,
+        // 19yd from the centre, CoaStepOutRule::TakesBossOut), past the 13yd keep-out.
+        { 409, 2105407, 13.0f, 6.0f, 10.0f, 2.0f, 6.0f },
+        { 409, 2105408, 13.0f, 6.0f, 10.0f, 2.0f, 6.0f },
+        { 409, 2105409, 13.0f, 6.0f, 10.0f, 2.0f, 6.0f },
+        { 409, 2105410, 13.0f, 6.0f, 10.0f, 2.0f, 6.0f },
         // CoA Combat (not in Dungeon Clear 2.9.4) -- Burning Ground, the fire a CoA Living Bomb leaves
         // where its carrier stood (boss_geddon_coa.cpp): a 2yd persistent area aura, 800 to 1,600 fire a second
         // (D0..D3), with no end in the DBC, so the floor around Geddon fills up during the pull. Vacate 3 is the
@@ -700,6 +713,14 @@ namespace CoaHazardData
         { 409, 2105714, 6.0f, 6.0f, 3.0f, 2.0f, 6.0f },
         { 409, 2105715, 6.0f, 6.0f, 3.0f, 2.0f, 6.0f },
         { 409, 2105716, 6.0f, 6.0f, 3.0f, 2.0f, 6.0f },
+        // The Crown Chemical Co. (Shadowfang Keep, Love is in the Air): the spills of perfume and cologne, 3yd. Their
+        // tick is a dummy aura (226) whose damage comes from a script.
+        { 33, 68798, 6.0f, 6.0f, 3.0f, 2.0f, 6.0f },
+        { 33, 68614, 6.0f, 6.0f, 3.0f, 2.0f, 6.0f },
+        // CoA: VanCleef's Buster Call: three circles at a time, 3 to 16yd from him, and a cannonball on each 5 s later
+        // (2102594 Heroic, 3,000 to 4,000 within 3yd). The circle is the only mark on the spot, the same spell on
+        // every difficulty: the creature that fires (180238) hovers 25yd above it. Vacate 5 is the blast plus a body.
+        { 36, 2102591, 7.0f, 8.0f, 5.0f, 2.0f, 4.0f },
     }};
 
     // ---- the trap table --------------------------------------------------

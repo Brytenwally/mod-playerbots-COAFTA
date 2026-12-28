@@ -8,16 +8,30 @@
 #include "CoaBuffRivalRule.h"
 #include "CoaPathRetryRules.h"
 #include "CoaResurrectRules.h"
+#include "CoaUnhealableTargetRules.h"
 #include "CoaSocial.h"
 #include "CoaPlayerMainTank.h"
 #include "CoaTinkerModule.h"
 
 #include "Action.h"
 #include "AttackAction.h"
+#include "CoaDispelHold.h"
+#include "CoaIdlePullRules.h"
+#include "CoaSelfArea.h"
+#include "Config.h"
 #include "CoaDungeonPriorities.h"
+#include "CoaBossMoves.h"
+#include "CoaKillFirstRules.h"
+#include "CoaPvpReactionRule.h"
 #include "CoaReborn.h"
+#include "CoaHealerHeavyAttackRules.h"
+#include "CoaRevealRules.h"
+#include "CoaTankStandRules.h"
 #include "CoaSpecialization.h"
 #include "CoaWildcard.h"
+#include "CoaWorldBosses.h"
+#include "JindoCurseRule.h"
+#include "ZGHelpers.h"
 #include "CombatStrategy.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
@@ -110,6 +124,7 @@ struct CoaAbility
     uint32 firstSpellId;  // first rank: ranks of one spell replace each other
     uint32 purgeMask = 0;  // magic buffs and enrages it takes off an enemy (Purge, Tranquilizing Shot)
     uint32 synergy = 0;   // a Wildcard Hero's: how well the rolled entry fits the rest of its build
+    bool dropsBoss = false;  // a tank that casts it lets go of the boss (CoaTankStandRules.h)
 };
 
 struct ClassKit
@@ -214,7 +229,7 @@ bool PossessesTarget(SpellInfo const* info)
             effect.TargetA.GetTarget() != TARGET_UNIT_CASTER)
             return true;
         // A puppet summon is steered the same way: a Tinker healer's Build: Destructo-Bot left it standing 45 s,
-        // twice, while both channeler tanks died at Magtheridon (ladiabale, 20/10).
+        // twice, while both channeler tanks died at Magtheridon (player report, 20/10).
         if (effect.Effect == SPELL_EFFECT_SUMMON)
             if (SummonPropertiesEntry const* properties = sSummonPropertiesStore.LookupEntry(effect.MiscValueB))
                 if (properties->Category == SUMMON_CATEGORY_PUPPET)
@@ -259,6 +274,22 @@ bool ShieldsEnemy(SpellInfo const* info, uint8 depth = 0)
     return false;
 }
 
+// Whether a tank that casts it lets go of the boss, looking into the spells the cast itself triggers.
+bool DropsBoss(SpellInfo const* info, uint8 depth = 0)
+{
+    for (SpellEffectInfo const& effect : info->Effects)
+    {
+        if (CoaTankStand::EffectDropsBoss(effect.Effect, effect.ApplyAuraName, effect.MiscValue,
+                                          effect.TargetA.GetTarget(), info->GetMaxDuration()))
+            return true;
+        if (effect.TriggerSpell && effect.TriggerSpell != info->Id && !IsAuraEffect(effect) && depth < 2)
+            if (SpellInfo const* triggered = sSpellMgr->GetSpellInfo(effect.TriggerSpell))
+                if (DropsBoss(triggered, depth + 1))
+                    return true;
+    }
+    return false;
+}
+
 // Whether the spell would charm or possess a dungeon, raid or world boss: Enslave Elemental (Felsworn)
 // charmed Noxxion in Maraudon and broke the encounter (jealous-sound/azerothcore-wotlk-coa#4835).
 bool TakesOverBoss(SpellInfo const* info, Unit* target)
@@ -295,7 +326,7 @@ bool TeleportsCasterHome(SpellInfo const* info)
 bool ForcesCasterForward(SpellInfo const* info)
 {
     // A leap made by a script, which the spell's effects do not show: Vault (Witch Hunter), about 16 yd forward
-    // every 12 s, took a main tank out of its healers' reach and into two more packs (ladiabale, Gruul 2.5).
+    // every 12 s, took a main tank out of its healers' reach and into two more packs (player report, Gruul 2.5).
     if (info->Id == 691575)  // FTA id, CoA 500085
         return true;
     for (SpellEffectInfo const& effect : info->Effects)
@@ -998,6 +1029,17 @@ void Classify(SpellInfo const* info, CoaAbility& ability, uint8 depth = 0)
     if (!depth && (ability.kind & KIND_SHARE_HARM))
         ability.kind &= ~(KIND_HEAL | KIND_GROUP_HEAL | KIND_HOT);
 
+    // A stance that heals now and then and takes the place of another (a spell category shared by several
+    // stances) is a stance, not a heal: Boon of the Hawk (Primalist, 692204, category 2336 with the other Boons)
+    // heals its bearer every 5 s through 997800, so "coa defensive" cast it as a heal on a hurt bot, and a
+    // Mountain King tank left Boon of the Turtle for it, then its rotation put the Turtle back, again and again
+    // (reported on Discord). A stance displacing none (Healing Ward, Restorative Field) costs the bot nothing to
+    // put on, and stays a heal. So does an aura with no duration in the data (Suffuse, 801064, a heal over time
+    // of the Knight of Xoroth): its category is a shared cooldown, not a stance it replaces; the real stances
+    // last until replaced (-1).
+    if (!depth && (ability.kind & KIND_STANCE) && info->GetCategory() && info->GetMaxDuration() < 0)
+        ability.kind &= ~(KIND_HEAL | KIND_GROUP_HEAL | KIND_HOT | KIND_DEFENSIVE);
+
     // Un soin mis de côté à la main (AiPlayerbot.CoaHealsExcluded) : il garde tous ses autres
     // effets, il cesse seulement de compter comme un soin. Le bot ne le mettra donc plus dans sa
     // trousse et n'ira jamais le chercher. C'est le seul endroit qui le tienne à l'écart des deux
@@ -1040,6 +1082,21 @@ void Classify(SpellInfo const* info, CoaAbility& ability, uint8 depth = 0)
     // the attack and area attack kits.
     if (!depth && (ability.kind & KIND_CONTROL) && !(ability.kind & KIND_DAMAGE) && DamageEndsControl(info))
         ability.kind &= ~KIND_HOSTILE;
+
+    // Nor a spell that only reveals stealthed enemies on a spot (Vigil of the Moon): an area attack by its target,
+    // it hurts nothing and cost a Moon Priest healer half a mana bar a dungeon run (CoaRevealRules.h).
+    if (!depth && !(ability.kind & (KIND_DAMAGE | KIND_CONTROL | KIND_INTERRUPT)))
+    {
+        CoaReveal::Effect effects[MAX_SPELL_EFFECTS];
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            effects[i] = {uint32(info->Effects[i].Effect), uint32(info->Effects[i].ApplyAuraName),
+                          info->Effects[i].MiscValue};
+        if (CoaReveal::RevealsOnly(effects, MAX_SPELL_EFFECTS))
+            ability.kind &= ~(KIND_HOSTILE | KIND_AOE);
+    }
+
+    if (!depth)
+        ability.dropsBoss = DropsBoss(info);
 
     // Nor one that makes the enemy immune or banishes it: a Templar Oathkeeper's attack kit cast Shackle the
     // Unrepentant on the enemy the group was hitting (jealous-sound/azerothcore-wotlk-coa#6724).
@@ -1252,6 +1309,23 @@ std::vector<KnownEntry> const& KnownEntries(Player* bot, std::shared_ptr<ClassKi
     return cache.entries;
 }
 
+// Whether a tank keeps the spells that drop the boss for later: an ally on the map is alive near it, player or bot.
+bool KeepsBossOnTank(Player* bot)
+{
+    Group* const group = bot->GetGroup();
+    if (!group || GetCoaRole(bot) != CoaRole::Tank)
+        return false;
+
+    bool livingAlly = false;
+    for (GroupReference* ref = group->GetFirstMember(); ref && !livingAlly; ref = ref->next())
+    {
+        Player* const member = ref->GetSource();
+        livingAlly = member && member != bot && member->IsAlive() && member->IsInMap(bot) &&
+                     bot->IsWithinDistInMap(member, 100.0f);
+    }
+    return CoaTankStand::HoldsBack(true, bot->InBattleground(), livingAlly);
+}
+
 // Active abilities the bot has reached and actually knows, for which `wanted(kind)` is true.
 template <typename Filter>
 std::vector<Usable> KnownAbilities(Player* bot, Filter wanted)
@@ -1268,7 +1342,7 @@ std::vector<Usable> KnownAbilities(Player* bot, Filter wanted)
     for (KnownEntry const& entry : KnownEntries(bot, kit))
     {
         CoaAbility const& ability = *entry.ability;
-        if (!wanted(ability.kind))
+        if (!wanted(ability.kind) || (ability.dropsBoss && KeepsBossOnTank(bot)))
             continue;
         SpellInfo const* const info = entry.info;
 
@@ -1286,7 +1360,7 @@ bool IsFriendlyDispel(uint16 kind)
 {
     // An area that cleanses allies and also purges or hurts the enemies in it (Resonance Rune) is
     // still a cleanse: it was taken for an attack only, and during a Hex on the healer it was the only
-    // cleanse the group had (ladiabale, Zul'Farrak, 12/10).
+    // cleanse the group had (player report, Zul'Farrak, 12/10).
     return (kind & KIND_DISPEL) && !(kind & KIND_CONTROL) && (!(kind & KIND_HOSTILE) || (kind & KIND_AOE));
 }
 
@@ -1407,7 +1481,7 @@ bool IsAttack(uint16 kind, bool tank)
         return false;
 
     // A taunt pulls aggro off the tank, with or without damage: only tanks use it. A Witch Hunter
-    // dealing damage kept taunting the mobs off a player tank (Dogsmeller, 07/10).
+    // dealing damage kept taunting the mobs off a player tank (player report, 07/10).
     if (kind & KIND_TAUNT)
         return tank;
 
@@ -1462,7 +1536,12 @@ SpellCastResult StrictCheck(Player* bot, SpellInfo const* info, Unit* target)
     }
 
     Spell* spell = new Spell(bot, info, TRIGGERED_NONE);
-    spell->m_targets.SetUnitTarget(target);
+    // An area spell of range "Self Only" goes off around the bot: whether the target is in sight does not matter.
+    bool const aroundBot = CoaSelfArea::LandsOnCaster(info);
+    if (aroundBot)
+        spell->m_targets.SetDst(*bot);
+    else
+        spell->m_targets.SetUnitTarget(target);
     // Ground-targeted spells: CastSpell aims them at the target's position.
     if (info->Targets & TARGET_FLAG_DEST_LOCATION)
         spell->m_targets.SetDst(*target);
@@ -1523,6 +1602,17 @@ constexpr uint32 GroupHealerManaReserve = 60;
 // In a raid a healer whose damage is its healing still keeps a dispel and a heal: a Heretic hit 0% mana in all six
 // boss fights of a Kara 10 run and died to a Holy Fire her own dispel could not pay for (24/10).
 constexpr uint32 OffensiveHealerRaidManaFloor = 25;
+
+// Another living member of the bot's group on its map: someone a healer may have to heal.
+bool HasLivingAlly(Player* bot)
+{
+    if (Group* group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource())
+                if (member != bot && member->IsAlive() && member->IsInWorld() && member->GetMap() == bot->GetMap())
+                    return true;
+    return false;
+}
 
 bool KnowsAHeal(Player* bot)
 {
@@ -1624,7 +1714,7 @@ Player* GroupPlayer(PlayerbotAI* botAI, Player* bot)
 // The living tank of the bot's group on its own map instance, other than the bot itself: the one being hit (the
 // lowest in health when several are), else the main tank, else the first. The first in member order only: healers
 // sat on a main tank at full health while the Olm tank starved at Maulgar, and walked 124 times between the Maiden
-// pillars and the other tank (ladiabale, Gruul 18/10, Karazhan 20/10).
+// pillars and the other tank (player report, Gruul 18/10, Karazhan 20/10).
 Player* GroupTank(Player* bot)
 {
     Group* group = bot->GetGroup();
@@ -1654,7 +1744,7 @@ Player* GroupTank(Player* bot)
 
 // A healer does not spend its casts on damage while a tank in the fight is below 60%: at Maulgar the healers wanded
 // while the main tank went from 85% to dead in a second, and at Magtheridon they hit the boss before the tank had him
-// and took him (ladiabale, 18 and 20/10). A healer whose damage is its healing is left alone.
+// and took him (player report, 18 and 20/10). A healer whose damage is its healing is left alone.
 bool HealerHoldsDamage(Player* bot)
 {
     if (!SmartHeal() || GetCoaRole(bot) != CoaRole::Heal || !bot->GetGroup())
@@ -1739,7 +1829,14 @@ std::vector<Usable> KnownHots(Player* bot)
 // already carrying a heal over time too, unless under the medium line, and never one already carrying
 // every heal over time of this healer: there it had nothing left to cast and failed tick after tick,
 // and a tank without one was not picked while that member stayed the lowest (02/10: 922 of 1715 tries
-// of the heal over time cast nothing).
+// of the heal over time cast nothing). Never one whose healing taken is cut by 100% (a boss debuff):
+// every cast on it was lost while the others went unhealed, and the casts here are heals, not shields
+// (mod-playerbots #3106).
+bool CannotBeHealed(Unit* unit)
+{
+    return CoaUnhealable::CannotBeHealed(unit->GetTotalAuraMultiplier(SPELL_AURA_MOD_HEALING_PCT));
+}
+
 Unit* SmartHealTarget(Player* bot, float below, bool overTime = false)
 {
     std::vector<Usable> const hots = overTime ? KnownHots(bot) : std::vector<Usable>();
@@ -1747,10 +1844,11 @@ Unit* SmartHealTarget(Player* bot, float below, bool overTime = false)
 
     Group* group = bot->GetGroup();
     if (!group)
-        return bot->GetHealthPct() < below && !(overTime && CarriesAllHots(bot, hots, caster)) ? bot : nullptr;
+        return bot->GetHealthPct() < below && !CannotBeHealed(bot) && !(overTime && CarriesAllHots(bot, hots, caster))
+                   ? bot
+                   : nullptr;
 
-    Unit* best = nullptr;
-    float bestScore = 1000.0f;
+    CoaUnhealable::TargetPick<Unit*> pick(1000.0f);
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
@@ -1762,7 +1860,7 @@ Unit* SmartHealTarget(Player* bot, float below, bool overTime = false)
             continue;
 
         float const health = member->GetHealthPct();
-        if (health >= below)
+        if (health >= below || CannotBeHealed(member))
             continue;
 
         // Last, as the costliest test: a raycast, for the members that need healing only.
@@ -1786,16 +1884,15 @@ Unit* SmartHealTarget(Player* bot, float below, bool overTime = false)
         if (health < sPlayerbotAIConfig.criticalHealth)
             score -= 40.0f;
 
-        if (score < bestScore)
-        {
-            best = member;
-            bestScore = score;
-        }
+        pick.Offer(score, member, false);
     }
 
+    // Only members who can be healed were offered: no last resort here.
+    Unit* const best = pick.Get(false, nullptr);
     if (sPlayerbotAIConfig.coaHealSelfFirst && best != bot && GetCoaRole(bot) == CoaRole::Heal &&
         bot->GetHealthPct() < std::min<float>(below, sPlayerbotAIConfig.mediumHealth) &&
-        (!best || best->GetHealthPct() > sPlayerbotAIConfig.lowHealth) && !(overTime && CarriesAllHots(bot, hots, caster)))
+        (!best || best->GetHealthPct() > sPlayerbotAIConfig.lowHealth) && !CannotBeHealed(bot) &&
+        !(overTime && CarriesAllHots(bot, hots, caster)))
         return bot;
 
     return best;
@@ -1951,6 +2048,7 @@ constexpr float StayNearTank = 18.0f;
 
 constexpr time_t SpellBenchSeconds = 20;
 constexpr time_t RefusedBenchSeconds = 8;
+constexpr time_t SleeperBenchSeconds = 2;  // a dispel held back from a sleeping enemy: the group walks on
 constexpr time_t NoPowerBenchSeconds = 5;
 
 // Failures that will not clear up on the next tick: wrong target or state for this spell.
@@ -2070,8 +2168,58 @@ void DropChannelBreakers(Player* bot, std::vector<Usable>& spells)
         spells.end());
 }
 
+// Whether this dispel would pull a creature that does not fight yet (AiPlayerbot.CoaAoeNoIdlePull): a Chronomancer's
+// Continuum Restoration woke Jandice Barov through the floor, and the group stayed in combat (Scholomance, 25/12). Any
+// other spell: false.
+bool WakesSleeper(PlayerbotAI* botAI, Player* bot, Usable const& spell, SpellInfo const* info, Unit* target)
+{
+    if (!spell.dispelMask && !spell.purgeMask)
+        return false;
+
+    bool const aimed = target && (info->GetExplicitTargetMask() & (TARGET_FLAG_DEST_LOCATION | TARGET_FLAG_UNIT_MASK));
+    Unit const* const center = aimed ? target : bot;
+    Unit* sleeper = nullptr;
+    if (!botAI->AoeWouldPullIdleCreature(info, center->GetPositionX(), center->GetPositionY(), center->GetPositionZ(),
+                                         target, CoaIdlePullRules::DISPEL_MARGIN, &sleeper))
+        return false;
+
+    // Up to once per member tried and per bench of the spell.
+    LOG_DEBUG("playerbots.coa", "[coa dispel:{}] {} ({}) held: it would wake {}, {:.0f} yd from {}", bot->GetName(),
+              info->SpellName[LOCALE_enUS], info->Id, sleeper->GetName(), center->GetExactDist(sleeper),
+              center->GetName());
+    return true;
+}
+
+// Whether this attack of "coa attack" or "coa aoe" leaves an area on the ground with a creature that does not fight yet
+// in it, or on patrol close enough to walk into it. They do not go through PlayerbotAI::CanCastSpell, which looks for
+// it (AiPlayerbot.CoaAoeNoIdlePull, dungeons and raids only). Walls do not count: ground effects ignore them, and a
+// Conjure Storm woke a guard behind one (Shadowfang Keep, 26/12). An area that strikes once is never held here: holding
+// those too cost the group 39% of its area damage on the bench. Asked only of a spell ready to go, as it searches the
+// grid.
+bool AreaAttackWakesIdle(PlayerbotAI* botAI, Player* bot, SpellInfo const* info, Unit* target)
+{
+    if (!CoaSelfArea::HoldsGroundAreas(bot) || CoaSelfArea::GroundSeconds(info) <= 0.0f)
+        return false;
+
+    // The area lies around the bot, or around its target when the spell is aimed at it (PlayerbotAI::CastSpell).
+    bool const aimed = target && (info->GetExplicitTargetMask() & (TARGET_FLAG_DEST_LOCATION | TARGET_FLAG_UNIT_MASK));
+    Unit const* const center = aimed ? target : bot;
+    Unit* idle = nullptr;
+    if (!botAI->AoeWouldPullIdleCreature(info, center->GetPositionX(), center->GetPositionY(), center->GetPositionZ(),
+                                         target, 0.0f, &idle))
+        return false;
+
+    Creature const* const creature = idle->ToCreature();
+    bool const patrol = creature && CoaSelfArea::Patrols(creature);
+    LOG_DEBUG("playerbots.coa", "[coa area:{}] {} ({}) held: it would wake {}, {:.0f} yd from {}{}", bot->GetName(),
+              info->SpellName[LOCALE_enUS], info->Id, idle->GetName(), center->GetExactDist(idle), center->GetName(),
+              patrol ? ", on patrol" : "");
+    return true;
+}
+
+// `areaAttack`: from "coa aoe", whose usage is not given without AiPlayerbot.CoaAttackLoop (LoopUsage).
 SpellInfo const* CastFirst(PlayerbotAI* botAI, Player* bot, std::vector<Usable> const& spells, Unit* target,
-                           uint8 usage = 255)
+                           uint8 usage = 255, bool areaAttack = false)
 {
     time_t const now = time(nullptr);
     auto& benched = static_cast<CoaAiObjectContext*>(botAI->GetAiObjectContext())->benchedSpells;
@@ -2095,7 +2243,7 @@ SpellInfo const* CastFirst(PlayerbotAI* botAI, Player* bot, std::vector<Usable> 
         SpellInfo const* const info = EffectiveSpell(bot, spell.info);
 
         // Feared, stunned, confused or silenced, the bot only looks at what it may use as it is; the rest is neither
-        // tried nor set aside. 310 heals were tried under Hellmaw's fear (ladiabale, 16/10).
+        // tried nor set aside. 310 heals were tried under Hellmaw's fear (player report, 16/10).
         if (!CanActNow(bot, info))
             continue;
 
@@ -2180,6 +2328,37 @@ SpellInfo const* CastFirst(PlayerbotAI* botAI, Player* bot, std::vector<Usable> 
         SpellCastResult const check = StrictCheck(bot, info, target);
         if (check == SPELL_CAST_OK)
         {
+            // A dispel that also strikes the enemies of its area waits while one of them sleeps there, whatever the
+            // floor or the wall between: this loop does not go through PlayerbotAI::CanCastSpell, which looks for it.
+            if (WakesSleeper(botAI, bot, spell, info, target))
+            {
+                benched[info->Id] = now + SleeperBenchSeconds;
+                note(spell.info->Id, SKIPPED_BENCHED);
+                continue;
+            }
+
+            // An area spell of range "Self Only" waits for its target to come close or for hurt allies around, and
+            // while an enemy that does not fight yet stands in its reach.
+            CoaSelfArea::Verdict const selfArea = CoaSelfArea::Judge(botAI, info, target);
+            if (selfArea == CoaSelfArea::Verdict::TooFar || selfArea == CoaSelfArea::Verdict::WakesIdle)
+            {
+                if (selfArea == CoaSelfArea::Verdict::WakesIdle)
+                    benched[info->Id] = now + SleeperBenchSeconds;
+                note(spell.info->Id, SKIPPED_BENCHED);
+                continue;
+            }
+
+            // An attack ("coa attack" is usage 0): the next spell gets its turn, and this one is asked again two
+            // seconds later. CoaSelfArea::Judge has already looked around the bot for the spells it knows.
+            // Before the bot stops for a cast time: it would stop again and again for a spell it then holds.
+            if ((usage == 0 || areaAttack) && selfArea == CoaSelfArea::Verdict::Other &&
+                AreaAttackWakesIdle(botAI, bot, info, target))
+            {
+                benched[info->Id] = now + SleeperBenchSeconds;
+                note(spell.info->Id, SKIPPED_BENCHED);
+                continue;
+            }
+
             // PlayerbotAI::CastSpell refuses a spell with a cast time while the bot moves: stop
             // now and cast it on a later tick, once standing still.
             if (bot->isMoving() && info->CalcCastTime(bot))
@@ -2432,7 +2611,7 @@ bool HasBuffOfCategory(Unit* unit, uint32 category, uint32 exceptSpellId)
         SpellInfo const* auraInfo = application->GetBase()->GetSpellInfo();
         // An aura hidden from the player is a marker, not a buff it chose: Draconic Form Hidden (704262)
         // shares its category with the Draconic Aspect form (802117), and the Pyromancers who carried it
-        // never took their form (mightyrathalos, 14/10).
+        // never took their form (player report, 14/10).
         if (auraInfo && auraInfo->GetCategory() == category && !auraInfo->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY))
             return true;
     }
@@ -2449,7 +2628,7 @@ bool HasDispellable(Unit* unit, uint32 mask)
             continue;
 
         SpellInfo const* auraInfo = application->GetBase()->GetSpellInfo();
-        if (auraInfo->Dispel && (mask & (1 << auraInfo->Dispel)))
+        if (auraInfo->Dispel && (mask & (1 << auraInfo->Dispel)) && !CoaDispelHold::Keeps(unit, auraInfo->Id))
             return true;
     }
 
@@ -2465,7 +2644,7 @@ bool HasDispellableControl(Unit* unit, uint32 mask)
             continue;
 
         SpellInfo const* auraInfo = application->GetBase()->GetSpellInfo();
-        if (!auraInfo->Dispel || !(mask & (1 << auraInfo->Dispel)))
+        if (!auraInfo->Dispel || !(mask & (1 << auraInfo->Dispel)) || CoaDispelHold::Keeps(unit, auraInfo->Id))
             continue;
 
         for (SpellEffectInfo const& effect : auraInfo->Effects)
@@ -2917,6 +3096,17 @@ bool NoteKick(Player* bot, Unit* caster, uint32 enemySpellId, SpellInfo const* k
     return wasted;
 }
 
+// Whether the bot has had time to notice this cast. Only a player's cast asks for it: creatures are interrupted at once.
+bool HasNoticed(Player* bot, Unit* caster, Spell* cast)
+{
+    if (!sPlayerbotAIConfig.coaCombatPvpReactionEnable || !caster->IsPlayer())
+        return true;
+    // A channel counts down its duration, a cast its cast time.
+    SpellInfo const* const info = cast->GetSpellInfo();
+    int32 const whole = cast->getState() == SPELL_STATE_CASTING ? info->GetDuration() : cast->GetCastTime();
+    return CoaPvpReactionRule::Seen(bot->GetGUID().GetCounter(), info->Id, whole, cast->GetCastTimeRemaining());
+}
+
 // Whether the bot should go for this unit's cast: with coordination, only a cast one of its
 // kicks reaches, and only if it is the bot's turn.
 bool WorthKicking(PlayerbotAI* botAI, Player* bot, Unit* unit)
@@ -2924,7 +3114,7 @@ bool WorthKicking(PlayerbotAI* botAI, Player* bot, Unit* unit)
     if (!unit || !unit->IsAlive())
         return false;
     Spell* const cast = InterruptibleSpell(unit);
-    if (!cast)
+    if (!cast || !HasNoticed(bot, unit, cast))
         return false;
     if (CoordinateInterrupts() && !ReadyKickFor(botAI, bot, unit))
         return false;
@@ -3013,8 +3203,24 @@ public:
         // its taunt then on cooldown when an add ran to a healer (bench, 10/10).
         bool const noTaunt = tank && HeldByOtherTank(bot, target);
         bool const onMe = tank && target->GetVictim() == bot;
-        std::vector<Usable> const usable = KnownAbilities(bot, [tank, noTaunt, onMe](uint16 kind)
+        std::vector<Usable> usable = KnownAbilities(bot, [tank, noTaunt, onMe](uint16 kind)
             { return IsAttack(kind, tank) && !((noTaunt || (onMe && !(kind & KIND_DAMAGE))) && (kind & KIND_TAUNT)); });
+
+        // A healer's attack that costs a large share of its maximum mana waits until it is above
+        // AiPlayerbot.HighMana again, the reserve or not (CoaHealerHeavyAttackRules.h: a Moon Priest's Huntress Shot).
+        // Only in a group with another living member: alone the healer keeps every attack.
+        if (sPlayerbotAIConfig.coaHealerHeavyAttackPct && GetCoaRole(bot) == CoaRole::Heal &&
+            bot->getPowerType() == POWER_MANA && HasLivingAlly(bot))
+        {
+            uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
+            float const manaPct = bot->GetPowerPct(POWER_MANA);
+            usable.erase(std::remove_if(usable.begin(), usable.end(), [&](Usable const& spell)
+                { return spell.info->PowerType == POWER_MANA &&
+                         CoaHealerHeavyAttack::HoldBack(true, true, spell.info->CalcPowerCost(bot, spell.info->GetSchoolMask()),
+                                                        maxMana, sPlayerbotAIConfig.coaHealerHeavyAttackPct, manaPct,
+                                                        sPlayerbotAIConfig.highMana); }),
+                usable.end());
+        }
         if (usable.empty())
             return false;
 
@@ -3100,6 +3306,16 @@ public:
 
             if (BreaksOwnChannel(bot, info) || StrictCheck(bot, info, target) != SPELL_CAST_OK)
                 continue;
+
+            SpellInfo const* const cast = EffectiveSpell(bot, info);
+            if (CoaSelfArea::Held(botAI, cast, target))
+                continue;
+
+            if (!CoaSelfArea::LandsOnCaster(cast) && AreaAttackWakesIdle(botAI, bot, cast, target))
+            {
+                strikes.benchedUntil = now + SleeperBenchSeconds;
+                continue;
+            }
 
             if (botAI->CastSpell(info->Id, target))
             {
@@ -3233,7 +3449,7 @@ public:
         DropChannelBreakers(bot, spells);
         std::stable_sort(spells.begin(), spells.end(), [](Usable const& a, Usable const& b) { return a.synergy > b.synergy; });
 
-        return RecordUsage(USAGE_AOE, CastFirst(botAI, bot, spells, target, LoopUsage(USAGE_AOE)));
+        return RecordUsage(USAGE_AOE, CastFirst(botAI, bot, spells, target, LoopUsage(USAGE_AOE), true));
     }
 
     bool isUseful() override
@@ -3401,7 +3617,8 @@ private:
         if (!target && mode == Mode::OverTime && bot->IsInCombat() &&
             (bot->getPowerType() != POWER_MANA || bot->GetPowerPct(POWER_MANA) >= 50.0f))
             if (Player* tank = GroupTank(bot))
-                if (!tank->getAttackers().empty() && !CarriesAllHots(tank, KnownHots(bot), bot->GetGUID()))
+                if (!tank->getAttackers().empty() && !CannotBeHealed(tank) &&
+                    !CarriesAllHots(tank, KnownHots(bot), bot->GetGUID()))
                     target = tank;
         return target;
     }
@@ -3445,7 +3662,7 @@ public:
         if (!SmartHeal() || !bot->IsInCombat() || !ClassHas(bot, KIND_HOT))
             return false;
         // The class kit has one, this bot may not know it yet: a Fleshweaver fired this every update and
-        // nothing answered the tank between 65 and 85% (ladiabale, Sunken Temple, 12/10).
+        // nothing answered the tank between 65 and 85% (player report, Sunken Temple, 12/10).
         if (!HasReadyAbility(botAI, bot, [](uint16 kind) { return (kind & KIND_HOT) && !(kind & (KIND_CONTROL | KIND_HOSTILE)); }))
             return false;
         Player* tank = GroupTank(bot);
@@ -3455,6 +3672,9 @@ public:
         // Before the hits land, not while the tank waits for the next pull at full health: a heal
         // over time costs 15-20% of base mana, renewed on a tank nobody hits it is mana thrown away.
         if (tank->getAttackers().empty() && tank->GetHealthPct() >= 100.0f)
+            return false;
+        // A heal over time on a tank that cannot be healed ticks for nothing.
+        if (CannotBeHealed(tank))
             return false;
 
         ObjectGuid const caster = bot->GetGUID();
@@ -3481,7 +3701,7 @@ public:
             return false;
         Player* tank = GroupTank(bot);
         // In a raid the boss strategies place the healers (Gruul's ring, the Maiden pillars): there only out of healing
-        // reach, or the healer walked between its spot and the tank all fight (59 to 86 times at Gruul, ladiabale).
+        // reach, or the healer walked between its spot and the tank all fight (59 to 86 times at Gruul, player report).
         float const reach = bot->GetMap()->IsRaid() ? sPlayerbotAIConfig.healDistance - 2.0f : StayNearTank + 4.0f;
         return tank && (bot->GetDistance2d(tank) > reach || !bot->IsWithinLOSInMap(tank));
     }
@@ -3522,7 +3742,7 @@ public:
     }
 
     // Not while standing in an enemy ground effect: the tether outranked "avoid aoe" (95 against 90) and walked a healer
-    // back into the same Acid Pool 8 times in 13 s (ladiabale, ZG 22/10).
+    // back into the same Acid Pool 8 times in 13 s (player report, ZG 22/10).
     bool isUseful() override
     {
         return !bot->IsNonMeleeSpellCast(false, true, true) && !AI_VALUE(Aura*, "area debuff");
@@ -3666,7 +3886,7 @@ public:
 
 // "taunt spell" for a CoA tank: the raid strategies (Tempest Keep, Zul'Aman, Molten Core) set the target first and then
 // ask for it by that name, which only the vanilla tanks had. Al'ar's phase 2 swap never happened and a tank held her
-// for 70 s under Melt Armor (ladiabale, TK 22/10). The strategy chose the mob, so another tank holding it is no reason
+// for 70 s under Melt Armor (report, TK 22/10). The strategy chose the mob, so another tank holding it is no reason
 // to wait.
 class CoaTauntSpellAction : public Action
 {
@@ -3732,6 +3952,99 @@ public:
     }
 };
 
+// How much the spell guards its caster against Shadow damage (JindoCurseRule.h), through the spells it fires too.
+int ShadowGuardOf(SpellInfo const* info, uint8 depth = 0)
+{
+    static_assert(ZulGurubHelpers::AURA_HEALTH == uint32(SPELL_AURA_MOD_INCREASE_HEALTH) &&
+                  ZulGurubHelpers::AURA_IMMUNITY == uint32(SPELL_AURA_SCHOOL_IMMUNITY) &&
+                  ZulGurubHelpers::AURA_ABSORB == uint32(SPELL_AURA_SCHOOL_ABSORB) &&
+                  ZulGurubHelpers::AURA_DAMAGE_TAKEN_PCT == uint32(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN) &&
+                  ZulGurubHelpers::AURA_HEALTH_PCT == uint32(SPELL_AURA_MOD_INCREASE_HEALTH_PERCENT) &&
+                  ZulGurubHelpers::SHADOW_SCHOOL == uint32(SPELL_SCHOOL_MASK_SHADOW));
+
+    int best = 0;
+    for (SpellEffectInfo const& effect : info->Effects)
+    {
+        if (IsAuraEffect(effect) && effect.TargetA.GetTarget() == TARGET_UNIT_CASTER)
+            best = std::max(best, ZulGurubHelpers::ShadowGuard(uint32(effect.ApplyAuraName), effect.BasePoints,
+                                                               uint32(effect.MiscValue)));
+        if (effect.Effect == SPELL_EFFECT_TRIGGER_SPELL && effect.TriggerSpell && !depth)
+            if (SpellInfo const* fired = sSpellMgr->GetSpellInfo(effect.TriggerSpell))
+                best = std::max(best, ShadowGuardOf(fired, 1));
+    }
+    return best;
+}
+
+// Whether what the spell leaves on its caster is still there.
+bool GuardIsUp(Player* bot, SpellInfo const* info)
+{
+    if (bot->HasAura(info->Id))
+        return true;
+    for (SpellEffectInfo const& effect : info->Effects)
+        if (effect.Effect == SPELL_EFFECT_TRIGGER_SPELL && effect.TriggerSpell && bot->HasAura(effect.TriggerSpell))
+            return true;
+    return false;
+}
+
+// Late in Jin'do's curse (Zul'Gurub), a defensive that works against Shadow, before the hit rather than after it.
+class CoaCurseGuardAction : public Action
+{
+public:
+    CoaCurseGuardAction(PlayerbotAI* botAI) : Action(botAI, "coa curse guard") {}
+
+    bool Execute(Event /*event*/) override
+    {
+        return RecordUsage(USAGE_DEFENSIVE, CastFirst(botAI, bot, Picked(), bot, LoopUsage(USAGE_DEFENSIVE)));
+    }
+
+    bool isUseful() override { return bot->IsAlive() && ClassHas(bot, KIND_DEFENSIVE) && !Picked().empty(); }
+
+private:
+    // The ready defensives in the order to try them, or none for now.
+    std::vector<Usable> Picked()
+    {
+        uint32 const curseMs = ZulGurubHelpers::JindoCurseMs(bot);
+        if (!curseMs)
+            return {};
+
+        auto const& benched = static_cast<CoaAiObjectContext*>(botAI->GetAiObjectContext())->benchedSpells;
+        time_t const now = time(nullptr);
+        int active = 0;
+        std::vector<std::pair<int, Usable>> ready;
+        for (Usable const& spell : KnownAbilities(bot, [](uint16 kind) { return (kind & KIND_DEFENSIVE) != 0; }))
+        {
+            SpellInfo const* const info = EffectiveSpell(bot, spell.info);
+            int const guard = ShadowGuardOf(info);
+            if (!guard)
+                continue;
+            if (GuardIsUp(bot, info))
+                active = std::max(active, guard);
+            if (!bot->HasSpellCooldown(info->Id) && !IsBenched(benched, spell.info->Id, now) &&
+                !IsBenched(benched, info->Id, now))
+                ready.emplace_back(guard, spell);
+        }
+
+        // Weakest first.
+        std::stable_sort(ready.begin(), ready.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+        ZulGurubHelpers::CurseGuard const pick = ZulGurubHelpers::PicksCurseGuard(
+            curseMs, ready.size(), ready.empty() ? 0 : ready.front().first, ready.empty() ? 0 : ready.back().first,
+            active);
+        if (pick == ZulGurubHelpers::CurseGuard::None)
+            return {};
+
+        if (pick == ZulGurubHelpers::CurseGuard::Strongest)
+            std::reverse(ready.begin(), ready.end());
+        else
+            ready.pop_back();  // the strongest is kept, even when the weaker ones cannot be cast
+
+        std::vector<Usable> spells;
+        for (auto const& [guard, spell] : ready)
+            if (guard > active)
+                spells.push_back(spell);
+        return spells;
+    }
+};
+
 // Removes a harmful magic, curse, disease or poison effect from the bot or a group member.
 class CoaDispelAction : public Action
 {
@@ -3764,27 +4077,35 @@ public:
                              [&rank](Player* a, Player* b) { return rank(a) < rank(b); });
         }
 
-        for (Player* member : members)
-        {
-            if (sPlayerbotAIConfig.coaSmartDispel && member != bot && DispelClaimed(bot, member))
-                continue;
+        members.erase(std::remove_if(members.begin(), members.end(), [this](Player* member)
+            { return sPlayerbotAIConfig.coaSmartDispel && member != bot && DispelClaimed(bot, member); }),
+            members.end());
 
-            for (Usable const& spell : spells)
+        using CoaIdlePullRules::Tried;
+        auto& benched = static_cast<CoaAiObjectContext*>(botAI->GetAiObjectContext())->benchedSpells;
+        time_t const now = time(nullptr);
+        SpellInfo const* cast = nullptr;
+        CoaIdlePullRules::DispelFirstClear(members, spells,
+            [&](Player* member, Usable const& spell)
             {
                 // Some cleanses only work on the caster.
                 Unit* const castOn = DispelTarget(bot, spell, member);
-                if (!castOn)
-                    continue;
+                if (!castOn || !HasDispellable(member, spell.dispelMask) || !InDispelReach(bot, spell, castOn))
+                    return Tried::No;
 
-                if (!HasDispellable(member, spell.dispelMask) || !InDispelReach(bot, spell, castOn))
-                    continue;
+                // Asked here before CastFirst does, which would set the spell aside for every member. The search
+                // only for a spell that could go now.
+                SpellInfo const* const info = EffectiveSpell(bot, spell.info);
+                if (!bot->HasSpellCooldown(info->Id) && !IsBenched(benched, spell.info->Id, now) &&
+                    !IsBenched(benched, info->Id, now) && WakesSleeper(botAI, bot, spell, info, castOn))
+                    return Tried::Held;
 
-                if (SpellInfo const* cast = CastFirst(botAI, bot, { spell }, castOn, USAGE_DISPEL))
-                    return RecordUsage(USAGE_DISPEL, cast);
-            }
-        }
+                cast = CastFirst(botAI, bot, { spell }, castOn, USAGE_DISPEL);
+                return cast ? Tried::Cast : Tried::No;
+            },
+            [&](Usable const& spell) { benched[EffectiveSpell(bot, spell.info)->Id] = now + SleeperBenchSeconds; });
 
-        return RecordUsage(USAGE_DISPEL, nullptr);
+        return RecordUsage(USAGE_DISPEL, cast);
     }
 
     bool isUseful() override { return ClassHas(bot, KIND_DISPEL) && HasReadyAbility(botAI, bot, IsGroupDispel); }
@@ -4200,7 +4521,9 @@ public:
                 if (found != recent.end() && found->second.until > now)
                     continue;
 
-                if (StrictCheck(bot, spell.info, member) == SPELL_CAST_OK && botAI->CastSpell(spell.info->Id, member))
+                if (StrictCheck(bot, spell.info, member) == SPELL_CAST_OK &&
+                    !CoaSelfArea::Held(botAI, EffectiveSpell(bot, spell.info), member) &&
+                    botAI->CastSpell(spell.info->Id, member))
                 {
                     recent[key] = { now + time_t(spell.info->GetMaxDuration() / IN_MILLISECONDS * 9 / 10), false };
                     return RecordUsage(USAGE_BUFF, spell.info);
@@ -4234,7 +4557,7 @@ public:
             return false;
 
         // Only the cleanses ready now: a Ranger whose one cleanse able to clear her debuff was on
-        // cooldown kept firing the action, which found nothing to cast (24 silent failures, ladiabale).
+        // cooldown kept firing the action, which found nothing to cast (24 silent failures, player report).
         std::vector<Usable> const spells = KnownAbilities(bot, IsGroupDispel);
         for (Player* member : NearbyGroup(bot))
             for (Usable const& spell : spells)
@@ -4380,7 +4703,7 @@ float MarkRadius(SpellInfo const* aura)
 
         // What the aura casts from the carrier, now (periodic) or when it ends (trigger rider). A dummy aura can name
         // it in its base points instead: Solarian's Wrath of the Astromancer (42783) does, and 'coa marked ally' never
-        // saw it, so a carrier blew up among the group (ladiabale, TK 22/10).
+        // saw it, so a carrier blew up among the group (player report, TK 22/10).
         uint32 triggerId = effect.TriggerSpell;
         if (!triggerId && (effect.Effect == SPELL_EFFECT_DUMMY ||
                            (effect.Effect == SPELL_EFFECT_APPLY_AURA && effect.ApplyAuraName == SPELL_AURA_DUMMY)))
@@ -4518,6 +4841,27 @@ public:
  */
 constexpr float PriorityAddReach = 30.0f;
 
+// Whether adds are sorted here: every dungeon and raid, and the maps where a raid meets a world boss of the kill
+// first table (Lethon).
+bool SortsAdds(Player* bot)
+{
+    if (bot->GetMap()->IsDungeon())
+        return true;
+    return sPlayerbotAIConfig.coaCombatKillFirstEnable && !CoaWorldBosses::OffHere(bot) && bot->GetGroup() && bot->GetGroup()->isRaidGroup() &&
+           CoaKillFirst::HasRowsFor(bot->GetMapId());
+}
+
+// Whether the kill first table names this creature for this bot now.
+bool KillsFirst(Player* bot, Creature* creature)
+{
+    if (!sPlayerbotAIConfig.coaCombatKillFirstEnable || CoaWorldBosses::OffHere(bot))
+        return false;
+    CoaKillFirst::Row const* row = CoaKillFirst::Find(bot->GetMapId(), creature->GetEntry());
+    if (!row || (row->rangedOnly && !PlayerbotAI::IsRanged(bot)))
+        return false;
+    return !row->cast || creature->FindCurrentSpellBySpellId(row->cast);
+}
+
 // Whether the bot may put its own add in "prioritized targets": the list is empty, holds the add it
 // set itself, or only targets that are gone.
 bool OwnsPrioritizedTargets(PlayerbotAI* botAI)
@@ -4537,7 +4881,7 @@ bool OwnsPrioritizedTargets(PlayerbotAI* botAI)
 // creatures in the group's fight count: on a group member's threat list, or summoned by one that is.
 Unit* PriorityAdd(PlayerbotAI* botAI, Player* bot)
 {
-    if (!sPlayerbotAIConfig.coaDungeonPriorities || !bot->IsInCombat() || !bot->GetMap()->IsDungeon() ||
+    if (!sPlayerbotAIConfig.coaDungeonPriorities || !bot->IsInCombat() || !SortsAdds(bot) ||
         GetCoaRole(bot) != CoaRole::Dps || !bot->GetGroup())
         return nullptr;
 
@@ -4549,15 +4893,20 @@ Unit* PriorityAdd(PlayerbotAI* botAI, Player* bot)
 
     Unit* const current = context->GetValue<Unit*>("current target")->Get();
     Unit* best = nullptr;
-    float bestDistance = PriorityAddReach;
+    float bestDistance = CoaKillFirst::REACH;
     for (ObjectGuid const guid : context->GetValue<GuidVector>("possible targets")->Get())
     {
         Unit* unit = botAI->GetUnit(guid);
         Creature* creature = unit ? unit->ToCreature() : nullptr;
-        if (!creature || !creature->IsAlive() || !bot->IsWithinDistInMap(creature, PriorityAddReach))
+        if (!creature || !creature->IsAlive())
+            continue;
+        bool const first = KillsFirst(bot, creature);
+        if (!bot->IsWithinDistInMap(creature, first ? CoaKillFirst::REACH : PriorityAddReach))
             continue;
 
-        bool fighting = attackers.count(creature->GetGUID()) != 0;
+        // An egg is nobody's summon and fights no one: that it hatches is enough.
+        bool fighting = attackers.count(creature->GetGUID()) != 0 ||
+                        (first && CoaKillFirst::Find(bot->GetMapId(), creature->GetEntry())->cast);
         if (!fighting)
         {
             ObjectGuid summoner = creature->GetOwnerGUID();
@@ -4568,7 +4917,8 @@ Unit* PriorityAdd(PlayerbotAI* botAI, Player* bot)
                     summoner = summon->GetSummonerGUID();
             fighting = !summoner.IsEmpty() && attackers.count(summoner) != 0;
         }
-        if (!fighting || !CoaDungeonPriorities::HealsOrProtects(creature))
+        // Outside the instances, only the adds the table names.
+        if (!fighting || (!first && (!bot->GetMap()->IsDungeon() || !CoaDungeonPriorities::HealsOrProtects(creature))))
             continue;
 
         if (creature == current)
@@ -4590,7 +4940,7 @@ public:
 
     bool IsActive() override
     {
-        if (!sPlayerbotAIConfig.coaDungeonPriorities || !bot->IsInCombat() || !bot->GetMap()->IsDungeon())
+        if (!sPlayerbotAIConfig.coaDungeonPriorities || !bot->IsInCombat() || !SortsAdds(bot))
             return false;
         Unit* add = PriorityAdd(botAI, bot);
         return add && add != AI_VALUE(Unit*, "current target") && OwnsPrioritizedTargets(botAI);
@@ -4614,6 +4964,8 @@ public:
         if (!Attack(add))
             return false;
 
+        if (Creature* first = add->ToCreature(); first && KillsFirst(bot, first))
+            CoaBossMoves::Sign(bot, "kills first " + first->GetName());
         if (CoaDungeonPriorities::LogDue(CoaDungeonPriorities::Decision::Add))
             LOG_INFO("playerbots", "coa dungeon: {} switched from {} to {} ({}{})", bot->GetName(),
                      previous ? previous->GetName() : "nothing", add->GetName(), add->GetEntry(),
@@ -4948,7 +5300,7 @@ public:
 
 protected:
     float InterruptPriority() override { return ACTION_MEDIUM_HEAL + 7; }
-    // At 26 the healer's dispel sat under every heal (30 to 34) and never went off in Zul'Gurub (Azuriah, 05/11): just
+    // At 26 the healer's dispel sat under every heal (30 to 34) and never went off in Zul'Gurub (report, 05/11): just
     // above the lowest of them now, still under the heals of a member in danger. To watch on the bench (deaths).
     float DispelPriority() override { return ACTION_CRITICAL_HEAL + 0.5f; }
     // Above the heals of a member at medium health, below those of a member at low health.
@@ -5005,7 +5357,7 @@ Unit* NextPull(PlayerbotAI* botAI, Player* bot, Player* master)
         // (jealous-sound/azerothcore-wotlk-coa#5552, #5395).
         if (!creature->IsHostileTo(master) || creature->HasNpcFlag(NPCFlags(UNIT_NPC_FLAG_GOSSIP | UNIT_NPC_FLAG_QUESTGIVER)))
             continue;
-        // Never a boss, the player opens those: a tank pulled Prince Malchezaar on its own (ladiabale, Karazhan
+        // Never a boss, the player opens those: a tank pulled Prince Malchezaar on its own (player report, Karazhan
         // 20/10). Nor a patrol, which walks into the next packs: the Library Spell Shade brought two Horror packs.
         if (creature->IsDungeonBoss() || creature->isWorldBoss() ||
             creature->GetDefaultMovementType() == WAYPOINT_MOTION_TYPE)
@@ -5037,7 +5389,7 @@ public:
             !bot->GetMap()->IsDungeon())
             return false;
         // Not in a raid, whose packs and encounters a player leads: both Karazhan tanks pulled a pack each 2 s apart,
-        // the Banquet wipe (ladiabale, 20/10), and a tank started Magtheridon with ten players.
+        // the Banquet wipe (player report, 20/10), and a tank started Magtheridon with ten players.
         if (bot->GetMap()->IsRaid())
             return false;
         // One puller: with two tanks in the group, the main tank only.
@@ -5139,7 +5491,7 @@ bool ClaimedByOther(Player* bot, Player* dead)
            !Passed(getMSTime(), found->second.second);
 }
 
-// A bot walking to a corpse it claimed: it keeps it past sight range and nothing else takes it away (ladiabale, TK 22/10).
+// A bot walking to a corpse it claimed: it keeps it past sight range and nothing else takes it away (report, TK 22/10).
 bool HoldsCorpseClaim(Player* bot, Player* dead = nullptr)
 {
     std::lock_guard<std::mutex> guard(ResurrectClaimsLock);
@@ -5235,7 +5587,7 @@ public:
             ClaimCorpse(bot, dead);
             // A step refused while the last one runs is still the walk: returning false let loot, follow and three
             // catch-up teleports undo it until the corpse was out of sight, and a healer stayed dead 12 minutes
-            // (ladiabale, TK 22/10).
+            // (player report, TK 22/10).
             if (bot->isMoving() && walk.Heading(key))
                 return true;
             if (!walk.MayTry(key, now) || IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) ||
@@ -5296,7 +5648,7 @@ public:
         Player* master = botAI->GetMaster();
         // In a battleground the bot plays its objective; teleporting it to the player broke flag runs.
         // While the player fights too, but later: a bot left out of a fight it cannot reach is stuck. A Runemaster
-        // stood out of reach of Attumen the whole fight, follow failing 217 times (ladiabale, Karazhan 20/10).
+        // stood out of reach of Attumen the whole fight, follow failing 217 times (player report, Karazhan 20/10).
         bool lost = master && !GET_PLAYERBOT_AI(master) && !bot->InBattleground() && bot->IsAlive() &&
                          master->IsAlive() && !bot->IsInCombat() && !master->IsInFlight() &&
                          !master->IsBeingTeleported() && OnSameInstance(bot, master) &&
@@ -5424,6 +5776,7 @@ public:
         creators["coa taunt"] = &CoaActionFactoryInternal::coa_taunt;
         creators["taunt spell"] = &CoaActionFactoryInternal::taunt_spell;
         creators["coa defensive"] = &CoaActionFactoryInternal::coa_defensive;
+        creators["coa curse guard"] = &CoaActionFactoryInternal::coa_curse_guard;
         creators["coa dispel"] = &CoaActionFactoryInternal::coa_dispel;
         creators["coa avoid marked ally"] = &CoaActionFactoryInternal::coa_avoid_marked_ally;
         creators["coa pvp trinket"] = &CoaActionFactoryInternal::coa_pvp_trinket;
@@ -5455,6 +5808,7 @@ private:
     static Action* coa_taunt(PlayerbotAI* botAI) { return new CoaTauntAction(botAI); }
     static Action* taunt_spell(PlayerbotAI* botAI) { return new CoaTauntSpellAction(botAI); }
     static Action* coa_defensive(PlayerbotAI* botAI) { return new CoaDefensiveAction(botAI); }
+    static Action* coa_curse_guard(PlayerbotAI* botAI) { return new CoaCurseGuardAction(botAI); }
     static Action* coa_dispel(PlayerbotAI* botAI) { return new CoaDispelAction(botAI); }
     static Action* coa_avoid_marked_ally(PlayerbotAI* botAI) { return new CoaAvoidMarkedAllyAction(botAI); }
     static Action* coa_pvp_trinket(PlayerbotAI* botAI) { return new CoaPvpTrinketAction(botAI); }
@@ -5647,7 +6001,7 @@ bool IsCoaOrRebornTank(Player const* bot)
 bool CoaTankOnlySpell(Player* bot, SpellInfo const* info, Unit* target)
 {
     // Every taunt of the spell store, read from its effects: the class kits knew 28 of them, and a taunt cast
-    // by a damage spell, swapped in at run time or learned outside the kit went through (Dogsmeller, 10/10:
+    // by a damage spell, swapped in at run time or learned outside the kit went through (player report, 10/10:
     // damage dealers taunting in mythic+).
     static std::unordered_set<uint32> const taunts = []
     {
@@ -5768,8 +6122,12 @@ bool CoaCarriesBotAway(Player* bot, SpellInfo const* info)
 {
     if (!bot || !info)
         return false;
+    // A boss rule has put it where it stands.
+    if (CoaBossMoves::HoldsPlace(GET_PLAYERBOT_AI(bot)) &&
+        (MovesCaster(info) || ForcesCasterForward(info) || SendsCasterAhead(info)))
+        return true;
     // In an instance, no leap, charge or dash across an enemy ground effect: Vault and Flame Step, cast as buffs, carried
-    // bots back into the pools they had just left, 48 times for one tank at Hakkar (ladiabale, ZG 22/10).
+    // bots back into the pools they had just left, 48 times for one tank at Hakkar (player report, ZG 22/10).
     if (bot->IsInCombat() && bot->GetMap()->IsDungeon() &&
         (MovesCaster(info) || ForcesCasterForward(info) || SendsCasterAhead(info)))
         if (Unit* victim = bot->GetVictim())
@@ -5828,6 +6186,10 @@ bool CoaRotationMayCast(PlayerbotAI* botAI, Player* bot, SpellInfo const* info)
     // (jealous-sound/azerothcore-wotlk-coa#6286). Befriend Beast, in the three Ranger rotations, possesses
     // a beast no bot can steer (#6111).
     if (TeleportsCasterHome(info) || PossessesTarget(info))
+        return false;
+    // The tank rotations hold two spells that drop the boss, both cast on the bot itself: Isolate (Cultist Dreadnought)
+    // wipes its threat, Witching Shroud (Witch Hunter Black Knight) hides it 3 s.
+    if (DropsBoss(info) && KeepsBossOnTank(bot))
         return false;
     // The Tinker's Firepot Drone flies after its target in a straight line, through walls and floors: in Shadowfang
     // Keep it pulled Captain Midwinter from the floor above, then Silverlaine and the Haunted Servitors, a wipe of 38
@@ -5938,7 +6300,9 @@ bool CoaCastOnAlly(PlayerbotAI* botAI, Unit* target, CoaAllyCast what)
         // A buff the player already wears, or a rival one of the same family from someone: not again.
         if (what == CoaAllyCast::Buff && (target->HasAura(spell.info->Id) || WearsRivalBuffFrom(target, bot, spell.info)))
             continue;
-        if (StrictCheck(bot, spell.info, target) == SPELL_CAST_OK && botAI->CastSpell(spell.info->Id, target))
+        if (StrictCheck(bot, spell.info, target) == SPELL_CAST_OK &&
+            !CoaSelfArea::Held(botAI, EffectiveSpell(bot, spell.info), target) &&
+            botAI->CastSpell(spell.info->Id, target))
             return true;
     }
     return false;

@@ -30,8 +30,6 @@ namespace DungeonBoss
         {
             return info && info->SpellName[LOCALE_enUS] && std::strcmp(info->SpellName[LOCALE_enUS], name) == 0;
         }
-
-        constexpr float RANGE_MARGIN = 2.0f;
     }
 
     bool HasAuraNamed(Unit const* unit, char const* name)
@@ -67,7 +65,7 @@ namespace DungeonBoss
 
     bool InFront(Unit const* unit, Player* bot, float reach, float halfArc)
     {
-        return Within(bot, unit, reach) && std::fabs(RelativeAngle(unit, bot)) < halfArc + CONE_MARGIN;
+        return InCone(bot->GetExactDist2d(unit), RelativeAngle(unit, bot), reach, halfArc, unit->GetCombatReach());
     }
 
     Unit* ConeOver(PlayerbotAI* botAI, AiObjectContext* context, Player* bot,
@@ -101,7 +99,7 @@ namespace DungeonBoss
 
     float KeepAwayDistance(Unit const* unit, float radius)
     {
-        return radius + unit->GetCombatReach() + RANGE_MARGIN;
+        return KeepAwayDistance(radius, unit->GetCombatReach());
     }
 
     Unit* CastTarget(Unit const* caster, char const* spell)
@@ -176,8 +174,7 @@ bool DungeonBossMovementAction::MoveToSpot(float x, float y)
 
 bool DungeonBossMovementAction::MoveOutOfCone(Unit* boss, FrontalCone const& cone)
 {
-    float const side = cone.halfArc + CONE_SIDE_STEP;
-    float const angle = RelativeAngle(boss, bot) >= 0.0f ? side : -side;
+    float const angle = ConeExitAngle(RelativeAngle(boss, bot), cone.halfArc);
     float const distance = std::max(bot->GetExactDist2d(boss), boss->GetCombatReach() + 2.0f);
     return MoveAround(boss, angle, distance);
 }
@@ -209,7 +206,7 @@ namespace
 }
 
 bool DungeonBossMovementAction::MoveToReachableSpot(std::vector<Position> const& candidates,
-                                                    std::function<bool(float, float)> const& safe)
+                                                    std::function<bool(float, float, float)> const& safe, float maxPath)
 {
     uint32 const now = getMSTime();
     std::vector<std::pair<float, float>> others;
@@ -239,14 +236,15 @@ bool DungeonBossMovementAction::MoveToReachableSpot(std::vector<Position> const&
         if (path.GetPathType() != PATHFIND_NORMAL || path.GetPath().empty())
             continue;
         G3D::Vector3 const end = path.GetPath().back();
-        if (!safe(end.x, end.y))
+        float const length = PathLength(path.GetPath());
+        if ((maxPath > 0.0f && length > maxPath) || !safe(end.x, end.y, end.z))
             continue;
 
         uint32 crowd = 0;
         for (auto const& [x, y] : others)
             if (std::hypot(x - end.x, y - end.y) < SPOT_CROWD_RADIUS)
                 ++crowd;
-        float const score = PathLength(path.GetPath()) + crowd * SPOT_CROWD_PENALTY;
+        float const score = length + crowd * SPOT_CROWD_PENALTY;
         if (score < bestScore)
         {
             bestScore = score;
