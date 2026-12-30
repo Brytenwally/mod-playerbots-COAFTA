@@ -21,6 +21,7 @@
 #include "PlayerbotFactory.h"
 #include "PlayerbotGuildMgr.h"
 #include "Playerbots.h"
+#include "ProcessMemory.h"
 #include "RandomItemMgr.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
@@ -1103,12 +1104,16 @@ bool PlayerbotAIConfig::Initialize()
         PlayerbotGuildMgr::instance().Init();
         sRandomPlayerbotMgr.InitArenaTeams();
     }
+    Acore::LogProcessMemory("bot accounts, guilds and arena teams");
     sRandomItemMgr.Init();
     sRandomItemMgr.InitAfterAhBot();
+    Acore::LogProcessMemory("bot item tables");
     sBisListMgr->LoadAll();
     PlayerbotTextMgr::instance().LoadBotTexts();
     PlayerbotTextMgr::instance().LoadBotTextChance();
+    Acore::LogProcessMemory("bot BiS lists and texts");
     CoaLive::LoadBank();
+    Acore::LogProcessMemory("bot chat lines");
     PlayerbotFactory::Init();
 
     AiObjectContext::BuildAllSharedContexts();
@@ -1117,7 +1122,9 @@ bool PlayerbotAIConfig::Initialize()
     {
         PlayerbotDungeonRepository::instance().LoadDungeonSuggestions();
     }
+    Acore::LogProcessMemory("bot factory, AI registries");
     sTravelMgr.Init();
+    Acore::LogProcessMemory("bot travel tables");
 
     excludedHunterPetFamilies.clear();
     LoadList<std::vector<uint32>>(sConfigMgr->GetOption<std::string>("AiPlayerbot.ExcludedHunterPetFamilies", ""), excludedHunterPetFamilies);
