@@ -160,3 +160,10 @@ does. FTA's wardrobe is mod-transmog (`custom_transmogrification*`, `account_tra
   mod-playerbots-FTA (MariaDB): both give the same 2,257 rotation rules in 72 rotations.
 - The server applies the playerbots SQL itself when `SourceDirectory` has the module's sources; else run FTA-Build's
   `tools/apply-playerbots-sql.bat`. World and characters SQL come from that `.bat`.
+
+## Individual Progression stage of random bots
+
+`src/Bot/CoaProgressionSync.cpp`: every 5 s, in the world thread, a random bot in a player's group gets the stage of its
+**master** (up or down, 0 too); never an alt (only accounts of the random bots). Log: `coa progression: <bot> from stage`.
+`CoaProgression.cpp` alone includes `IndividualProgression.h`: its enums clash with those of the bots (`GENERAL`).
+Bot accounts are never refused at a dungeon by that module, alts are: the stage changes what bots see and how hard they hit.
