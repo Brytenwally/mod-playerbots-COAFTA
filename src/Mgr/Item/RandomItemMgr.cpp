@@ -3078,7 +3078,7 @@ std::vector<EquipmentSlots> const* RandomItemMgr::GetViableSlots(InventoryType i
 
 uint32 RandomItemMgr::NormalizeLevel(uint32 level) const
 {
-    uint32 const levelCap = std::min(sPlayerbotAIConfig.randomBotMaxLevel,
-                                     static_cast<uint32>(DEFAULT_MAX_LEVEL));
-    return std::min(level, levelCap);
+    // Not RandomBotMaxLevel: the caches hold every level, and a player's alts go past the random bots' top level
+    // (with RandomBotMaxLevel = 2, autogear gave level 70 alts the gear of level 2).
+    return std::min(level, static_cast<uint32>(DEFAULT_MAX_LEVEL));
 }
