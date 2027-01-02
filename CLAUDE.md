@@ -146,6 +146,11 @@ does. FTA's wardrobe is mod-transmog (`custom_transmogrification*`, `account_tra
 - The magical blade (Mannoroth's armor) is left to the players: using it forfeits their achievement.
 - Test: add `'-DFTA_GEOMETRY="<core>/src/server/scripts/Custom/TelegraphGeometry.h"'` to compile `tests/fta_marker_rules.cpp`.
 
+## Dungeon Clear
+
+mod-dungeon-clear (3.7.1) is built in `modules/mod-dungeon-clear` and plugs into this module by itself. Its test runs include two
+headers of the CoA core: `src/Ai/Coa/Compat/Ascension{AverageItemLevel,ItemPower}.h` stand in for them. Notes: COA-classes-FTA's CLAUDE.md.
+
 ## Checks
 
 - Compile every file of `src` after a merge (`-fsyntax-only`, about 950 files). `Script/Playerbots.cpp` and
